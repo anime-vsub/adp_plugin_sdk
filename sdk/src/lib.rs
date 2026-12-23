@@ -1,6 +1,6 @@
 //! Authoring SDK for ani_dub `.adp` media source plugins.
 //!
-//! A plugin implements [`SourcePlugin`] from [`plugin_api`], registers it with
+//! A plugin implements [`SourcePlugin`] from [`api`], registers it with
 //! [`register_plugin!`], and gets HTML parsing (`dom_query`) and JavaScript
 //! execution (`boa_engine`) linked directly into its wasm module.
 
@@ -11,21 +11,21 @@ pub mod html;
 pub mod js;
 mod macros;
 
+pub use api;
+pub use api::*;
 pub use dom_query::{Document, Selection};
 pub use host::LogLevel;
 pub use html::{parse, parse_fragment, resolve_url, strip_tags, SelectionExt};
 pub use js::JsContext;
-pub use plugin_api;
-pub use plugin_api::*;
 pub use serde_json::json;
 
 /// Convenience imports for source crates.
 pub mod prelude {
+    pub use crate::api::*;
     pub use crate::host;
     pub use crate::html;
     pub use crate::html::{parse, parse_fragment, resolve_url, strip_tags, SelectionExt};
     pub use crate::js::{self, JsContext};
-    pub use crate::plugin_api::*;
     pub use crate::{
         log_debug, log_error, log_info, log_warn, println, register_plugin, register_source,
     };

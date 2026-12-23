@@ -11,9 +11,9 @@ This repository contains three crates:
 
 | Crate | Kind | Purpose |
 | --- | --- | --- |
-| `plugin_api` | lib (host-agnostic) | `SourcePlugin` trait, DTOs, HTTP types, manifest and protocol envelopes. Shared with the app. |
-| `plugin_sdk` | lib (guest) | `register_plugin!` / `register_source!`, logging, HTTP/cache host bindings, `dom_query` HTML helpers and `boa_engine` JavaScript evaluation linked into the wasm module. |
-| `plugin_cli` | bin `adp` | `init`, `build`, `package`, `verify`, `serve`, `repo index`. |
+| `api` | lib (host-agnostic) | `SourcePlugin` trait, DTOs, HTTP types, manifest and protocol envelopes. Shared with the app. |
+| `sdk` | lib (guest) | `register_plugin!` / `register_source!`, logging, HTTP/cache host bindings, `dom_query` HTML helpers and `boa_engine` JavaScript evaluation linked into the wasm module. |
+| `cli` | bin `adp` | `init`, `build`, `package`, `verify`, `serve`, `repo index`. |
 
 Minimum Rust: **1.86**. Plugin guests always build for `wasm32-unknown-unknown`:
 
@@ -25,7 +25,7 @@ rustup target add wasm32-unknown-unknown
 
 ```bash
 # 1. Install the CLI from source
-cargo install --git https://github.com/anime-vsub/adp_plugin_sdk plugin_cli
+cargo install --git https://github.com/anime-vsub/adp_plugin_sdk cli
 
 # 2. Scaffold a source
 adp init my-source --id my-source --name "My Source" --language vi
@@ -40,8 +40,8 @@ adp verify my-source.adp
 Generated crates track the published repository:
 
 ```toml
-plugin_sdk = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }
-plugin_api = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }
+sdk = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }
+api = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }
 ```
 
 Every DTO implements `Default`, so metadata you do not know yet is written as
@@ -50,7 +50,7 @@ Every DTO implements `Default`, so metadata you do not know yet is written as
 When you are hacking on the SDK itself, scaffold with a local checkout instead:
 
 ```bash
-adp init my-source --sdk-path ../adp_plugin_sdk/crates/plugin_sdk
+adp init my-source --sdk-path ../adp_plugin_sdk/sdk
 ```
 
 `init` also writes `.cargo/config.toml` setting
@@ -64,7 +64,7 @@ scraped with `dom_query`. Every DTO has defaults, so each function only fills
 the fields the site actually publishes.
 
 ```rust
-use plugin_sdk::prelude::*;
+use sdk::prelude::*;
 
 const BASE: &str = "https://example.test";
 
@@ -86,6 +86,8 @@ impl SourcePlugin for ExampleSource {
                 Capability::Detail,
                 Capability::Episodes,
                 Capability::ResolveStream,
+                Capability::Listings,
+                Capability::Filters,
             ],
             language: Some("vi".into()),
             ..Default::default()
@@ -100,16 +102,146 @@ impl SourcePlugin for ExampleSource {
                 url: page.final_url,
             });
         }
+        let cards = scrape_cards(&page.body, BASE);
+        let latest_listing = Listing {
+            id: "latest".into(),
+            name: "Mới nhất".into(),
+            kind: ListingKind::Default,
+        };
+        let updates = cards
+            .iter()
+            .take(4)
+            .map(|card| AnimeWithEpisode {
+                anime: card.clone(),
+                episode: Episode {
+                    index: 1,
+                    label: card.latest_episode.clone().unwrap_or_else(|| "Tập 1".into()),
+                    episode_number: Some("1".into()),
+                    quality: card.quality_tag.clone(),
+                    date_uploaded_ms: Some(host::now_ms()),
+                    ..Default::default()
+                },
+            })
+            .collect();
         Ok(HomeFeed {
-            sections: vec![HomeSection {
-                id: "latest".into(),
-                title: "Mới nhất".into(),
-                layout: Some("scroller".into()),
-                items: scrape_cards(&page.body, BASE),
-                ..Default::default()
-            }],
+            sections: vec![
+                // Large hero carousel.
+                HomeSection::big_scroller(
+                    "hero",
+                    "Nổi bật",
+                    cards.iter().take(5).cloned().collect(),
+                ),
+                // Horizontal filter chips; tapping one sends `values` back in
+                // `SearchQuery::filters`.
+                HomeSection::filters(
+                    "quick-filters",
+                    "Khám phá",
+                    vec![
+                        FilterItem {
+                            title: "Hành động".into(),
+                            values: Some(vec![FilterValue::MultiSelect {
+                                id: "genre".into(),
+                                included: vec!["Hành động".into()],
+                                excluded: Vec::new(),
+                            }]),
+                        },
+                        FilterItem {
+                            title: "2026".into(),
+                            values: Some(vec![FilterValue::Select {
+                                id: "year".into(),
+                                value: "2026".into(),
+                            }]),
+                        },
+                    ],
+                ),
+                // Classic poster rail with a "See all" listing.
+                HomeSection {
+                    id: "latest".into(),
+                    title: "Mới nhất".into(),
+                    layout: Some(layout::SCROLLER.into()),
+                    items: cards.clone(),
+                    listing: Some(latest_listing.clone()),
+                    ..Default::default()
+                },
+                // Ranked vertical list; pass `Some(6)` as page_size for a
+                // horizontally paged multi-column grid.
+                HomeSection::anime_list(
+                    "ranking",
+                    "Xếp hạng",
+                    cards.iter().take(10).cloned().collect(),
+                    true,
+                    None,
+                ),
+                // Recent updates with episode + relative upload time.
+                HomeSection::anime_episode_list("updates", "Tập mới", updates, None),
+                // Bare 3:2 banner strip (links can point at a url, listing or anime).
+                HomeSection::image_scroller(
+                    "banners",
+                    "Sự kiện",
+                    vec![HomeLink::url("Sự kiện", format!("{BASE}/su-kien"))],
+                ),
+                // Vertical title/subtitle link list.
+                HomeSection::links(
+                    "more",
+                    "Khám phá thêm",
+                    vec![
+                        HomeLink::listing("Xem tất cả", latest_listing),
+                        HomeLink::url("Trang chủ", BASE),
+                    ],
+                ),
+            ],
             ..Default::default()
         })
+    }
+
+    fn get_listings(&self) -> Result<Vec<Listing>> {
+        Ok(vec![Listing {
+            id: "latest".into(),
+            name: "Mới nhất".into(),
+            kind: ListingKind::Default,
+        }])
+    }
+
+    fn get_listing(&self, listing: Listing, page: PagedRequest) -> Result<SearchPage> {
+        let url = format!("{BASE}/danh-sach/{}?page={}", listing.id, page.page);
+        let page = host::get(url)?;
+        Ok(SearchPage {
+            query: listing.name,
+            items: scrape_cards(&page.body, &page.final_url),
+            has_more: !html::parse(&page.body).select("a.next").is_empty(),
+        })
+    }
+
+    fn get_filters(&self) -> Result<Vec<Filter>> {
+        Ok(vec![
+            Filter {
+                id: "genre".into(),
+                title: Some("Thể loại".into()),
+                hide_from_header: None,
+                kind: FilterKind::MultiSelect {
+                    is_genre: true,
+                    can_exclude: false,
+                    uses_tag_style: true,
+                    options: vec!["Hành động".into(), "Phiêu lưu".into()],
+                    ids: None,
+                    default_included: None,
+                    default_excluded: None,
+                },
+            },
+            Filter {
+                id: "sort".into(),
+                title: Some("Sắp xếp".into()),
+                hide_from_header: Some(true),
+                kind: FilterKind::Sort {
+                    can_ascend: true,
+                    options: vec!["Mới nhất".into(), "Xem nhiều".into()],
+                    default: Some(SortFilterDefault {
+                        index: 0,
+                        ascending: true,
+                    }),
+                },
+            },
+        ])
     }
 
     fn search(&self, query: SearchQuery) -> Result<SearchPage> {
@@ -238,6 +370,14 @@ fn scrape_cards(html_text: &str, base: &str) -> Vec<MediaCard> {
                     .map(|src| resolve_url(base, &src)),
                 latest_episode: card.select_text(".episode"),
                 quality_tag: card.select_text(".quality"),
+                source_id: Some("example".into()),
+                release_year: card.select_text(".year").map(|year| CategoryLink {
+                    filters: vec![FilterValue::Select {
+                        id: "year".into(),
+                        value: year.clone(),
+                    }],
+                    name: year,
+                }),
                 ..Default::default()
             })
         })
@@ -247,7 +387,7 @@ fn scrape_cards(html_text: &str, base: &str) -> Vec<MediaCard> {
 register_source!(ExampleSource);
 ```
 
-Everything a plugin may touch comes from `plugin_sdk`:
+Everything a plugin may touch comes from `sdk`:
 
 - **HTML** — `html::parse` / `html::parse_fragment` (backed by `dom_query`) plus
   the `SelectionExt` helpers `text_trim`, `attr_trim`, `elements`, `texts`,
@@ -284,6 +424,8 @@ missing ones instead of failing at call time.
 | `resolve_stream` | Playback URLs |
 | `dub_track` | Optional dub/alternate audio track |
 | `recommendations` | "You may also like" row |
+| `listings` | Dynamic listing chips + paged listing pages (`get_listings` / `get_listing`) |
+| `filters` | Search filter descriptors (`get_filters`) and filtered searches |
 
 `resolve_stream` is required for the source to be playable.
 
@@ -342,7 +484,15 @@ sentinels report an unavailable capability.
 
 `adp_call` receives a `CallRequest` (`{"op": "search", "payload": {...}}`) and
 returns a pointer to `[len: i32 LE][cap: i32 LE]` followed by the JSON
-`CallResponse`. Both sides of the contract live in `plugin_api::protocol`.
+`CallResponse`. Both sides of the contract live in `api::protocol`.
+
+Operations are `meta`, `supports`, `get_home`, `search`, `get_detail`,
+`get_episodes`, `get_season_episodes`, `resolve_stream`, `get_recommendations`,
+`get_listings`, `get_listing` and `get_filters`. Home components are expressed
+as `HomeSection`s with a `layout` hint (`image_scroller`, `big_scroller`,
+`scroller`, `anime_list`, `anime_episode_list`, `filters`, `links`) plus their
+`items` / `links` / `episodes` / `filters` payload; unknown layouts fall back to
+a poster rail.
 
 ### Host limits
 
@@ -377,7 +527,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs the same checks on Linux, plus a guest build proving `plugin_sdk`
+CI runs the same checks on Linux, plus a guest build proving `sdk`
 compiles for `wasm32-unknown-unknown` with the custom `getrandom` backend.
 
 ## License

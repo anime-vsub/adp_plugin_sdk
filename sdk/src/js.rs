@@ -3,9 +3,9 @@
 //! Many anime sites compute playback URLs in inline scripts; `JsContext`
 //! executes that logic in-process with a bounded loop/recursion budget.
 
+use api::{PluginError, Result};
 use boa_engine::vm::RuntimeLimits;
 use boa_engine::{Context, Source};
-use plugin_api::{PluginError, Result};
 
 const DEFAULT_LOOP_LIMIT: u64 = 2_000_000;
 const DEFAULT_RECURSION_LIMIT: usize = 96;

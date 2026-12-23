@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use plugin_api::PluginManifest;
+use api::PluginManifest;
 use serde_json::json;
 use zip::write::SimpleFileOptions;
 
@@ -47,13 +47,13 @@ pub fn init(options: InitOptions) -> CliResult<()> {
     let name = options.name.unwrap_or_else(|| dir_name.clone());
     // Path dependencies are opt-in only; the default is the published repository.
     let sdk_path = match options.sdk_path {
-        Some(path) => Some(path),
+        Some(path) => normalize_sdk_dir(&path).or(Some(path)),
         None => std::env::var("ADP_SDK_PATH")
             .ok()
             .and_then(|value| normalize_sdk_dir(Path::new(&value))),
     };
     let manifest = PluginManifest {
-        schema_version: plugin_api::PACKAGE_SCHEMA_VERSION,
+        schema_version: api::PACKAGE_SCHEMA_VERSION,
         id: id.clone(),
         name: name.clone(),
         version: "0.1.0".into(),
@@ -62,7 +62,7 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         language: Some(options.language.clone()),
         nsfw: Some(false),
         icon: Some("icon.png".into()),
-        abi_version: plugin_api::ABI_VERSION,
+        abi_version: api::ABI_VERSION,
         author: None,
         license: Some("MIT".into()),
         capabilities: vec![
@@ -88,17 +88,17 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         Some(sdk) => {
             let relative = relative_path(&dir, &sdk);
             format!(
-                "plugin_sdk = {{ path = {:?} }}\nplugin_api = {{ path = {:?} }}",
+                "sdk = {{ path = {:?} }}\napi = {{ path = {:?} }}",
                 relative.to_string_lossy(),
                 relative
                     .parent()
-                    .map(|parent| parent.join("plugin_api").to_string_lossy().to_string())
-                    .unwrap_or_else(|| "../plugin_api".to_string())
+                    .map(|parent| parent.join("api").to_string_lossy().to_string())
+                    .unwrap_or_else(|| "../api".to_string())
             )
         }
         None => {
             let dep = format!("{{ git = \"{SDK_REPO}\", branch = \"{SDK_BRANCH}\" }}");
-            format!("plugin_sdk = {dep}\nplugin_api = {dep}")
+            format!("sdk = {dep}\napi = {dep}")
         }
     };
 
@@ -171,7 +171,7 @@ fn starter_source(id: &str, name: &str) -> String {
     format!(
         r#"//! {name} — ani_dub wasm source plugin.
 
-use plugin_sdk::prelude::*;
+use sdk::prelude::*;
 
 #[derive(Default)]
 struct Source;
@@ -309,7 +309,7 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> Cli
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
         writer
-            .start_file(plugin_api::MANIFEST_ENTRY, options)
+            .start_file(api::MANIFEST_ENTRY, options)
             .map_err(|e| e.to_string())?;
         writer
             .write_all(
@@ -323,9 +323,7 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> Cli
             .map_err(|e| e.to_string())?;
         writer.write_all(&wasm).map_err(|e| e.to_string())?;
 
-        let icon_entry = manifest
-            .icon_entry()
-            .unwrap_or(plugin_api::DEFAULT_ICON_ENTRY);
+        let icon_entry = manifest.icon_entry().unwrap_or(api::DEFAULT_ICON_ENTRY);
         let icon_path = local_asset_path(dir, icon_entry);
         if let Some(icon_path) = icon_path {
             if icon_path.is_file() {
@@ -491,7 +489,7 @@ fn read_package(path: &Path) -> CliResult<(PluginManifest, Vec<u8>)> {
         .map_err(|e| format!("cannot open zip archive: {e}"))?;
     let manifest = {
         let mut file = archive
-            .by_name(plugin_api::MANIFEST_ENTRY)
+            .by_name(api::MANIFEST_ENTRY)
             .map_err(|_| "archive is missing manifest.json".to_string())?;
         let mut data = Vec::new();
         file.read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -648,7 +646,7 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
         }
     }
     let payload = json!({
-        "schema_version": plugin_api::PACKAGE_SCHEMA_VERSION,
+        "schema_version": api::PACKAGE_SCHEMA_VERSION,
         "plugins": entries,
     });
     let mut body = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
@@ -792,11 +790,7 @@ fn absolute_from(dir: &Path, path: &Path) -> PathBuf {
 }
 
 fn normalize_sdk_dir(path: &Path) -> Option<PathBuf> {
-    let candidates = [
-        path.to_path_buf(),
-        path.join("crates/plugin_sdk"),
-        path.join("plugin_sdk"),
-    ];
+    let candidates = [path.to_path_buf(), path.join("sdk")];
     for candidate in candidates {
         if candidate.join("Cargo.toml").is_file() {
             // The env var may point at the workspace root; prefer the crate dir.
@@ -931,7 +925,7 @@ mod tests {
     fn init_scaffolds_files_and_requires_force_to_overwrite() {
         let temp = TempDir::new("init");
         let dir = temp.path().join("sample");
-        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin_sdk");
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk");
         let options = |force| InitOptions {
             path: Some(dir.clone()),
             id: Some("Sample Source".into()),
@@ -949,7 +943,7 @@ mod tests {
         let config = fs::read_to_string(dir.join(".cargo/config.toml")).unwrap();
         assert!(config.contains("getrandom_backend=\"custom\""));
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
-        assert!(cargo.contains("plugin_sdk"));
+        assert!(cargo.contains("sdk"));
         let source = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(source.contains("register_source!"));
         let manifest: PluginManifest =
@@ -982,10 +976,10 @@ mod tests {
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         let expected = format!("git = \"{SDK_REPO}\", branch = \"{SDK_BRANCH}\"");
         assert!(
-            cargo.contains(&format!("plugin_sdk = {{ {expected} }}")),
+            cargo.contains(&format!("sdk = {{ {expected} }}")),
             "unexpected dependency: {cargo}"
         );
-        assert!(cargo.contains(&format!("plugin_api = {{ {expected} }}")));
+        assert!(cargo.contains(&format!("api = {{ {expected} }}")));
         assert!(SDK_REPO.ends_with("anime-vsub/adp_plugin_sdk"));
     }
 

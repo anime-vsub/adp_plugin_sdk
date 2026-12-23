@@ -38,7 +38,7 @@ enum Command {
         /// Homepage of the source
         #[arg(long, default_value = "https://example.com")]
         homepage: String,
-        /// Use a local plugin_sdk checkout instead of the published git repository
+        /// Use a local sdk checkout instead of the published git repository
         #[arg(long)]
         sdk_path: Option<PathBuf>,
         /// Overwrite existing files

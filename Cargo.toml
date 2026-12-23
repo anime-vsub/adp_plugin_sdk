@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/plugin_api",
-    "crates/plugin_sdk",
-    "crates/plugin_cli",
+    "api",
+    "sdk",
+    "cli",
 ]
 
 [workspace.package]
@@ -13,8 +13,8 @@ license = "MIT"
 rust-version = "1.86"
 
 [workspace.dependencies]
-plugin_api = { path = "crates/plugin_api" }
-plugin_sdk = { path = "crates/plugin_sdk" }
+api = { path = "api" }
+sdk = { path = "sdk" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

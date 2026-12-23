@@ -15,6 +15,10 @@ pub enum Capability {
     ResolveStream,
     DubTrack,
     Recommendations,
+    /// Dynamic listings exposed through `get_listings` / `get_listing`.
+    Listings,
+    /// Search filter descriptors exposed through `get_filters`.
+    Filters,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +100,139 @@ impl Default for PagedRequest {
     }
 }
 
+/// An interactive metadata link used for filtering (genre, studio, author, ...).
+///
+/// Selecting a link in the app applies its [`FilterValue`]s to a search.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategoryLink {
+    /// Display name of the link.
+    pub name: String,
+    /// Filters applied when the link is selected.
+    #[serde(default)]
+    pub filters: Vec<FilterValue>,
+}
+
+/// A configured filter value applied by the viewer and sent back to the
+/// source on search. Serialized as `{"type": "...", "id": "...", ...}`,
+/// matching the Komorei wire format.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum FilterValue {
+    /// A string from a text field.
+    Text { id: String, value: String },
+    /// A value from a sort filter.
+    Sort {
+        id: String,
+        index: i32,
+        ascending: bool,
+    },
+    /// A value from a check filter.
+    Check { id: String, value: i32 },
+    /// A value from a select filter.
+    Select { id: String, value: String },
+    /// Included/excluded values from a multi-select filter.
+    MultiSelect {
+        id: String,
+        #[serde(default)]
+        included: Vec<String>,
+        #[serde(default)]
+        excluded: Vec<String>,
+    },
+    /// A range filter value.
+    Range {
+        id: String,
+        from: Option<f32>,
+        to: Option<f32>,
+    },
+}
+
+impl Default for FilterValue {
+    fn default() -> Self {
+        Self::Select {
+            id: String::new(),
+            value: String::new(),
+        }
+    }
+}
+
+/// The default value of a sort filter.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SortFilterDefault {
+    pub index: i32,
+    pub ascending: bool,
+}
+
+/// The kind of a search filter, serialized with a `type` discriminator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum FilterKind {
+    /// A text field.
+    Text { placeholder: Option<String> },
+    /// A list of sort options.
+    Sort {
+        #[serde(default = "default_true")]
+        can_ascend: bool,
+        #[serde(default)]
+        options: Vec<String>,
+        default: Option<SortFilterDefault>,
+    },
+    /// A checkbox (tristate when `can_exclude`).
+    Check {
+        name: Option<String>,
+        #[serde(default)]
+        can_exclude: bool,
+        default: Option<bool>,
+    },
+    /// A single-choice select.
+    Select {
+        #[serde(default)]
+        is_genre: bool,
+        #[serde(default)]
+        uses_tag_style: bool,
+        #[serde(default)]
+        options: Vec<String>,
+        ids: Option<Vec<String>>,
+        default: Option<String>,
+    },
+    /// A multiple-choice select.
+    MultiSelect {
+        #[serde(default)]
+        is_genre: bool,
+        #[serde(default)]
+        can_exclude: bool,
+        #[serde(default)]
+        uses_tag_style: bool,
+        #[serde(default)]
+        options: Vec<String>,
+        ids: Option<Vec<String>>,
+        default_included: Option<Vec<String>>,
+        default_excluded: Option<Vec<String>>,
+    },
+    /// A block of explanatory text.
+    Note { text: String },
+    /// A numeric range filter.
+    Range {
+        min: Option<f32>,
+        max: Option<f32>,
+        #[serde(default)]
+        decimal: bool,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A search filter descriptor returned by `get_filters`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Filter {
+    pub id: String,
+    pub title: Option<String>,
+    pub hide_from_header: Option<bool>,
+    #[serde(flatten)]
+    pub kind: FilterKind,
+}
+
 /// A poster/card as shown in any grid or carousel.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaCard {
@@ -147,6 +284,126 @@ pub struct MediaCard {
     pub seasons: Option<Vec<MediaSeason>>,
     /// Source-defined extras (JSON-friendly key/value strings).
     pub extra: Option<Vec<KeyValue>>,
+    /// Identifier of the source this entry belongs to, when the source knows.
+    #[serde(default)]
+    pub source_id: Option<String>,
+    /// Release year as an interactive category link (e.g. filters for `2026`).
+    #[serde(default)]
+    pub release_year: Option<CategoryLink>,
+    /// Genre links with their associated filters.
+    #[serde(default)]
+    pub genre_links: Option<Vec<CategoryLink>>,
+    /// Author links with their associated filters.
+    #[serde(default)]
+    pub author_links: Option<Vec<CategoryLink>>,
+    /// Studio link with its associated filters.
+    #[serde(default)]
+    pub studio_link: Option<CategoryLink>,
+    /// Franchise/season link (the series this entry is a season of).
+    #[serde(default)]
+    pub season_of: Option<CategoryLink>,
+    /// Country links with their associated filters.
+    #[serde(default)]
+    pub country_links: Option<Vec<CategoryLink>>,
+    /// Episode list when the source already included it (e.g. home entries).
+    #[serde(default)]
+    pub episodes: Option<Vec<Episode>>,
+}
+
+/// How a [`Listing`] should be displayed.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListingKind {
+    #[default]
+    Default,
+    List,
+}
+
+/// A named, filterable listing ("Mới nhất", "Phổ biến", ...).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listing {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: ListingKind,
+}
+
+/// A link used inside home components. `kind` is `"url"`, `"listing"`,
+/// `"anime"`, or `None` when the link has no action.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HomeLink {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub url: Option<String>,
+    pub listing: Option<Listing>,
+    pub anime: Option<MediaCard>,
+}
+
+impl HomeLink {
+    /// A link that opens an external url.
+    pub fn url(title: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            kind: Some("url".into()),
+            url: Some(url.into()),
+            ..Default::default()
+        }
+    }
+
+    /// A link that opens a dynamic listing.
+    pub fn listing(title: impl Into<String>, listing: Listing) -> Self {
+        Self {
+            title: title.into(),
+            kind: Some("listing".into()),
+            listing: Some(listing),
+            ..Default::default()
+        }
+    }
+
+    /// A link that opens a series/anime card.
+    pub fn anime(card: MediaCard) -> Self {
+        let subtitle = card
+            .authors
+            .as_ref()
+            .map(|authors| authors.join(", "))
+            .filter(|authors| !authors.is_empty())
+            .or_else(|| card.synopsis.clone());
+        Self {
+            title: card.title.clone(),
+            subtitle,
+            image_url: card.poster.clone().or_else(|| card.backdrop.clone()),
+            kind: Some("anime".into()),
+            anime: Some(card),
+            ..Default::default()
+        }
+    }
+}
+
+/// A link to a filtered listing (an entry of the `Filters` component).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilterItem {
+    pub title: String,
+    pub values: Option<Vec<FilterValue>>,
+}
+
+/// A paired anime and episode (an entry of the `AnimeEpisodeList` component).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimeWithEpisode {
+    pub anime: MediaCard,
+    pub episode: Episode,
+}
+
+/// Component/layout hints used by [`HomeSection::layout`].
+pub mod layout {
+    pub const IMAGE_SCROLLER: &str = "image_scroller";
+    pub const BIG_SCROLLER: &str = "big_scroller";
+    pub const SCROLLER: &str = "scroller";
+    pub const ANIME_LIST: &str = "anime_list";
+    pub const ANIME_EPISODE_LIST: &str = "anime_episode_list";
+    pub const FILTERS: &str = "filters";
+    pub const LINKS: &str = "links";
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,10 +411,182 @@ pub struct HomeSection {
     pub id: String,
     pub title: String,
     pub subtitle: Option<String>,
-    /// Layout hint (e.g. `"scroller"`, `"bigScroller"`, `"list"`); the host
-    /// falls back to a poster row when absent.
+    /// Component kind/layout hint (`image_scroller`, `big_scroller`,
+    /// `scroller`, `anime_list`, `anime_episode_list`, `filters`, `links`).
+    /// The host falls back to a poster row when absent.
     pub layout: Option<String>,
+    /// Cards for card-based components (and the classic `scroller` row).
     pub items: Vec<MediaCard>,
+    /// Raw links for `image_scroller`, `scroller`, `anime_list` and `links`.
+    #[serde(default)]
+    pub links: Vec<HomeLink>,
+    /// Recent-update entries for `anime_episode_list`.
+    #[serde(default)]
+    pub episodes: Vec<AnimeWithEpisode>,
+    /// Filter chips for the `filters` component.
+    #[serde(default)]
+    pub filters: Vec<FilterItem>,
+    /// Listing opened by the component's "see all" action.
+    #[serde(default)]
+    pub listing: Option<Listing>,
+    /// Whether `anime_list` rows show rank numbers.
+    #[serde(default)]
+    pub ranking: bool,
+    /// Page size for paged `anime_list` / `anime_episode_list` components.
+    #[serde(default)]
+    pub page_size: Option<u32>,
+    /// Auto-scroll interval in seconds for scroller components.
+    #[serde(default)]
+    pub auto_scroll_interval: Option<f32>,
+    /// Preferred image width for `image_scroller` cards (source pixels/dp).
+    #[serde(default)]
+    pub width: Option<i32>,
+    /// Preferred image height for `image_scroller` cards.
+    #[serde(default)]
+    pub height: Option<i32>,
+}
+
+impl HomeSection {
+    /// Classic horizontal poster row.
+    pub fn scroller(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        items: Vec<MediaCard>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::SCROLLER.into()),
+            items,
+            ..Default::default()
+        }
+    }
+
+    /// Horizontal scroller of images/links.
+    pub fn image_scroller(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        links: Vec<HomeLink>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::IMAGE_SCROLLER.into()),
+            links,
+            ..Default::default()
+        }
+    }
+
+    /// Large hero carousel.
+    pub fn big_scroller(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        entries: Vec<MediaCard>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::BIG_SCROLLER.into()),
+            items: entries,
+            ..Default::default()
+        }
+    }
+
+    /// Ranked/plain anime list (vertical when `page_size` is `None`).
+    pub fn anime_list(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        entries: Vec<MediaCard>,
+        ranking: bool,
+        page_size: Option<u32>,
+    ) -> Self {
+        let links = entries.iter().cloned().map(HomeLink::anime).collect();
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::ANIME_LIST.into()),
+            links,
+            items: entries,
+            ranking,
+            page_size,
+            ..Default::default()
+        }
+    }
+
+    /// Recent updates: anime paired with their latest episode.
+    pub fn anime_episode_list(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        entries: Vec<AnimeWithEpisode>,
+        page_size: Option<u32>,
+    ) -> Self {
+        let items = entries
+            .iter()
+            .map(|entry| {
+                let mut card = entry.anime.clone();
+                if card.latest_episode.is_none() {
+                    card.latest_episode = Some(display_episode_label(&entry.episode));
+                }
+                card
+            })
+            .collect();
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::ANIME_EPISODE_LIST.into()),
+            items,
+            episodes: entries,
+            page_size,
+            ..Default::default()
+        }
+    }
+
+    /// Horizontal filter chips.
+    pub fn filters(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        filters: Vec<FilterItem>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::FILTERS.into()),
+            filters,
+            ..Default::default()
+        }
+    }
+
+    /// Vertical list of plain links.
+    pub fn links(id: impl Into<String>, title: impl Into<String>, links: Vec<HomeLink>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            layout: Some(layout::LINKS.into()),
+            links,
+            ..Default::default()
+        }
+    }
+
+    /// True when the section has nothing the UI can render.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+            && self.links.is_empty()
+            && self.episodes.is_empty()
+            && self.filters.is_empty()
+    }
+}
+
+impl From<MediaCard> for HomeLink {
+    fn from(card: MediaCard) -> Self {
+        HomeLink::anime(card)
+    }
+}
+
+fn display_episode_label(episode: &Episode) -> String {
+    match episode.episode_number.as_deref() {
+        Some(number) if !number.is_empty() => format!("Tập {number}"),
+        _ => episode.label.clone(),
+    }
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,9 +598,19 @@ pub struct HomeFeed {
     pub sections: Vec<HomeSection>,
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub text: String,
+    pub page: PagedRequest,
+    /// Active filter values selected by the viewer.
+    #[serde(default)]
+    pub filters: Vec<FilterValue>,
+}
+
+/// Payload for `get_listing` across the wasm ABI.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListingRequest {
+    pub listing: Listing,
     pub page: PagedRequest,
 }
 

@@ -1,6 +1,6 @@
 //! Controlled host capabilities available to a guest plugin.
 
-use plugin_api::{HttpRequest, HttpResponse, PluginError, Result};
+use api::{HttpRequest, HttpResponse, PluginError, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::ffi;
@@ -60,7 +60,7 @@ pub fn get_with_headers(
 
 pub fn post(url: impl Into<String>, body: impl Into<String>) -> Result<HttpResponse> {
     let mut request = HttpRequest::get(url);
-    request.method = plugin_api::HttpMethod::Post;
+    request.method = api::HttpMethod::Post;
     request.body = Some(body.into());
     send(&request)
 }
@@ -69,7 +69,7 @@ pub fn post_json<T: Serialize>(url: impl Into<String>, body: &T) -> Result<HttpR
     let body = serde_json::to_string(body)
         .map_err(|e| PluginError::Internal(format!("failed to encode body: {e}")))?;
     let mut request = HttpRequest::get(url);
-    request.method = plugin_api::HttpMethod::Post;
+    request.method = api::HttpMethod::Post;
     request
         .headers
         .push(("Content-Type".to_string(), "application/json".to_string()));

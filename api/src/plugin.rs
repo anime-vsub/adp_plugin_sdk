@@ -60,4 +60,27 @@ pub trait SourcePlugin: Send + Sync {
     fn get_recommendations(&self, _media: MediaRef, _limit: u32) -> Result<Vec<MediaCard>> {
         Ok(Vec::new())
     }
+
+    /// Dynamic listings shown as chips on the source home page.
+    ///
+    /// Optional: return an empty list when the source has no listings.
+    fn get_listings(&self) -> Result<Vec<Listing>> {
+        Ok(Vec::new())
+    }
+
+    /// One page of a dynamic [`Listing`] returned by [`SourcePlugin::get_listings`].
+    fn get_listing(&self, listing: Listing, _page: PagedRequest) -> Result<SearchPage> {
+        Ok(SearchPage {
+            query: listing.id,
+            items: Vec::new(),
+            has_more: false,
+        })
+    }
+
+    /// Search filter descriptors exposed by the source.
+    ///
+    /// Optional: return an empty list when the source has no dynamic filters.
+    fn get_filters(&self) -> Result<Vec<Filter>> {
+        Ok(Vec::new())
+    }
 }

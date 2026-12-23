@@ -147,6 +147,8 @@ pub fn parse_capability(value: &str) -> Result<Capability, String> {
         "resolvestream" => Ok(Capability::ResolveStream),
         "dubtrack" => Ok(Capability::DubTrack),
         "recommendations" => Ok(Capability::Recommendations),
+        "listings" | "listing" => Ok(Capability::Listings),
+        "filters" | "filter" => Ok(Capability::Filters),
         other => Err(format!("unknown capability `{value}` (`{other}`)")),
     }
 }

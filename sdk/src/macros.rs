@@ -1,16 +1,16 @@
 /// Exports the `.adp` wasm ABI for a `SourcePlugin` implementation.
 ///
-/// The type must implement `Default + plugin_sdk::SourcePlugin`:
+/// The type must implement `Default + sdk::SourcePlugin`:
 ///
 /// ```ignore
-/// use plugin_sdk::prelude::*;
+/// use sdk::prelude::*;
 ///
 /// #[derive(Default)]
 /// struct MySource;
 ///
 /// impl SourcePlugin for MySource { /* ... */ }
 ///
-/// plugin_sdk::register_plugin!(MySource);
+/// sdk::register_plugin!(MySource);
 /// ```
 #[macro_export]
 macro_rules! register_plugin {
@@ -46,12 +46,12 @@ macro_rules! register_plugin {
             let request = match unsafe { $crate::abi::decode_request(ptr, len) } {
                 Ok(request) => request,
                 Err(error) => {
-                    let response = $crate::plugin_api::CallResponse::err(&error);
-                    return $crate::abi::encode_result(&response);
+                    let response = $crate::abi::RawCallResponse::err(&error);
+                    return $crate::abi::encode_response(&response);
                 }
             };
             let response = $crate::abi::dispatch(__adp_plugin(), request);
-            $crate::abi::encode_result(&response)
+            $crate::abi::encode_response(&response)
         }
     };
 }

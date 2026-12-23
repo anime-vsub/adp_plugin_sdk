@@ -5,7 +5,7 @@
 //! `-(required_capacity)` so the guest can grow and retry without the host ever
 //! allocating in guest memory.
 
-use plugin_api::{PluginError, WireError};
+use api::{PluginError, WireError};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
