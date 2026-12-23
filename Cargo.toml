@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/plugin_api",
+    "crates/plugin_sdk",
+    "crates/plugin_cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.86"
+
+[workspace.dependencies]
+plugin_api = { path = "crates/plugin_api" }
+plugin_sdk = { path = "crates/plugin_sdk" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+dom_query = "0.30"
+boa_engine = { version = "0.22", default-features = false }
+getrandom = "0.4"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+clap = { version = "4", features = ["derive"] }
+wasmparser = "0.264"
+wat = "=1.264.0"

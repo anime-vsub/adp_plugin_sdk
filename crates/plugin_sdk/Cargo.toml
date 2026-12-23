@@ -1,0 +1,20 @@
+[package]
+name = "plugin_sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+plugin_api = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dom_query = { workspace = true }
+boa_engine = { workspace = true }
+getrandom = { workspace = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(getrandom_backend)'] }
