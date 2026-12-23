@@ -3,24 +3,6 @@ use serde::{Deserialize, Serialize};
 // Everything here is plain data (`serde`-only, no foreign types) so it can cross
 // the FFI boundary, be cached as JSON, and later be produced inside WASM.
 
-/// Declarative description of what a plugin can do. The host uses it to hide UI
-/// affordances instead of discovering missing features through runtime errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Capability {
-    Home,
-    Search,
-    Detail,
-    Episodes,
-    Seasons,
-    ResolveStream,
-    DubTrack,
-    Recommendations,
-    /// Dynamic listings exposed through `get_listings` / `get_listing`.
-    Listings,
-    /// Search filter descriptors exposed through `get_filters`.
-    Filters,
-}
-
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceMeta {
     /// Stable identifier, e.g. `"asup"`.
@@ -28,13 +10,10 @@ pub struct SourceMeta {
     pub name: String,
     pub version: String,
     pub homepage: String,
-    pub capabilities: Vec<Capability>,
-    /// Optional square/portrait icon url for the source picker.
-    pub icon: Option<String>,
     /// Short description of the source and its catalogue.
     pub description: Option<String>,
-    /// Primary content language (BCP-47 tag, e.g. `"vi"`).
-    pub language: Option<String>,
+    /// Content languages offered by the source (BCP-47 tags, e.g. `"vi"`).
+    pub languages: Vec<String>,
     /// Whether the source primarily hosts adult content.
     pub nsfw: Option<bool>,
 }
@@ -633,7 +612,7 @@ pub struct MediaRef {
 /// Sources with a single flat episode list leave `MediaDetail::seasons` empty;
 /// the UI then shows one implicit "full season" entry. Sources that publish
 /// several seasons (or parts) return them here and answer
-/// [`SourcePlugin::get_season_episodes`] for each returned `id`.
+/// [`SourcePlugin::get_update_detail`] with each season's media reference.
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaSeason {
     /// Provider-relative season id, passed back to season lookups and resolve.
@@ -907,12 +886,14 @@ pub struct ResolvedStream {
     pub alternatives: Vec<StreamSource>,
 }
 
-/// Payload for `get_season_episodes` across the wasm ABI.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SeasonEpisodesRequest {
+/// Payload for `get_update_detail` across the wasm ABI.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateDetailRequest {
     pub media: MediaRef,
-    #[serde(default)]
-    pub season: Option<MediaSeason>,
+    /// Refresh the metadata fields of the detail page.
+    pub update_details: bool,
+    /// Refresh the server groups and episodes folded into the detail.
+    pub update_episodes: bool,
 }
 
 /// Payload for `get_recommendations` across the wasm ABI.

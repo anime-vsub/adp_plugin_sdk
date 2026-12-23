@@ -26,3 +26,6 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 clap = { version = "4", features = ["derive"] }
 wasmparser = "0.264"
 wat = "=1.264.0"
+toml = "0.8"
+ureq = "2"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }

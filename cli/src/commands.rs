@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use api::PluginManifest;
 use serde_json::json;
@@ -22,7 +23,7 @@ pub struct InitOptions {
     pub path: Option<PathBuf>,
     pub id: Option<String>,
     pub name: Option<String>,
-    pub language: String,
+    pub languages: Vec<String>,
     pub homepage: String,
     pub sdk_path: Option<PathBuf>,
     pub force: bool,
@@ -52,33 +53,35 @@ pub fn init(options: InitOptions) -> CliResult<()> {
             .ok()
             .and_then(|value| normalize_sdk_dir(Path::new(&value))),
     };
+    let languages = if options.languages.is_empty() {
+        vec!["vi".to_string()]
+    } else {
+        options.languages.clone()
+    };
+    let languages_toml = languages
+        .iter()
+        .map(|language| format!("{language:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let description = format!("{name} source for ani_dub");
     let manifest = PluginManifest {
         schema_version: api::PACKAGE_SCHEMA_VERSION,
         id: id.clone(),
         name: name.clone(),
         version: "0.1.0".into(),
         homepage: options.homepage.clone(),
-        description: Some(format!("{name} source for ani_dub")),
-        language: Some(options.language.clone()),
+        description: Some(description.clone()),
+        languages: languages.clone(),
         nsfw: Some(false),
-        icon: Some("icon.png".into()),
         abi_version: api::ABI_VERSION,
         author: None,
         license: Some("MIT".into()),
-        capabilities: vec![
-            "home".into(),
-            "search".into(),
-            "detail".into(),
-            "episodes".into(),
-            "resolve_stream".into(),
-        ],
         wasm: Some("plugin.wasm".into()),
     };
     manifest.validate()?;
 
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.join(".cargo")).map_err(|e| e.to_string())?;
-    fs::create_dir_all(dir.join("locales")).map_err(|e| e.to_string())?;
 
     // Generated crates depend on the published git repository by default, so a
     // plugin scaffolded anywhere builds without a local SDK checkout. Passing
@@ -107,6 +110,15 @@ pub fn init(options: InitOptions) -> CliResult<()> {
 name = "{crate_name}"
 version = "0.1.0"
 edition = "2021"
+description = {description:?}
+homepage = {homepage:?}
+license = "MIT"
+
+[package.metadata.adp]
+id = {id:?}
+name = {name:?}
+languages = [{languages_toml}]
+nsfw = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -121,7 +133,8 @@ opt-level = "s"
 lto = true
 panic = "abort"
 strip = true
-"#
+"#,
+        homepage = options.homepage,
     );
     write_file(&dir.join("Cargo.toml"), cargo_toml, options.force)?;
     write_file(
@@ -130,36 +143,28 @@ strip = true
         options.force,
     )?;
     write_file(
-        &dir.join("manifest.json"),
-        serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n",
-        options.force,
-    )?;
+        &dir.join(".gitignore"),
+        "/manifest.json\n/target/\n*.wasm\n*.adp\n",
+        false,
+    )
+    .or_else(|error| {
+        if error.contains("already exists") {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })?;
     write_file(
         &dir.join("src/lib.rs"),
         starter_source(&id, &name),
         options.force,
     )?;
-    write_file(
-        &dir.join("locales/en.json"),
-        "{\n  \"name\": \"".to_string()
-            + &name.replace('"', "\\\"")
-            + "\",\n  \"description\": \""
-            + &name.replace('"', "\\\"")
-            + " source for ani_dub\"\n}\n",
-        options.force,
-    )?;
-    write_file(
-        &dir.join("locales/vi.json"),
-        "{\n  \"name\": \"".to_string()
-            + &name.replace('"', "\\\"")
-            + "\",\n  \"description\": \"Nguồn phim "
-            + &name.replace('"', "\\\"")
-            + " cho ani_dub\"\n}\n",
-        options.force,
-    )?;
-    // A tiny valid placeholder icon so Verify/Package succeed before the author
-    // replaces it.
-    if options.force || !dir.join("icon.png").exists() {
+    // The manifest is generated from Cargo.toml and gitignored; create it now
+    // so editors can inspect the effective package metadata.
+    write_manifest(&dir, &manifest)?;
+    // Package requires an icon. Try the homepage favicon first and fall back to
+    // a valid placeholder so offline scaffolding still succeeds.
+    if (options.force || !dir.join("icon.png").exists()) && ensure_icon(&dir, &manifest).is_err() {
         fs::write(dir.join("icon.png"), placeholder_png()).map_err(|e| e.to_string())?;
     }
     println!("Initialized plugin `{id}` in {}", dir.display());
@@ -178,47 +183,37 @@ struct Source;
 
 impl SourcePlugin for Source {{
     fn meta(&self) -> SourceMeta {{
-        // The host fills this from manifest.json; keeping it in sync avoids
-        // confusing logs when running metadata directly.
+        // The host reads these fields from the generated manifest.json.
         SourceMeta {{
             id: "{id}".into(),
             name: "{name}".into(),
             version: "0.1.0".into(),
             homepage: "https://example.com".into(),
-            capabilities: vec![
-                Capability::Home,
-                Capability::Search,
-                Capability::Detail,
-                Capability::Episodes,
-                Capability::ResolveStream,
-            ],
-            icon: None,
             description: Some("{name} source for ani_dub".into()),
-            language: Some("vi".into()),
-            nsfw: Some(false),
+            languages: vec!["vi".into()],
+            ..Default::default()
         }}
     }}
 
     fn get_home(&self) -> Result<HomeFeed> {{
-        Ok(HomeFeed {{
-            title: None,
-            generated_at_ms: None,
-            sections: vec![],
-        }})
+        Ok(HomeFeed::default())
     }}
 
     fn search(&self, query: SearchQuery) -> Result<SearchPage> {{
-        let _ = query;
         Ok(SearchPage {{
             query: query.text,
-            items: vec![],
-            has_more: false,
+            ..Default::default()
         }})
     }}
 
-    fn get_detail(&self, media: MediaRef) -> Result<MediaDetail> {{
-        let _ = media;
-        Err(PluginError::Unsupported("detail".into()))
+    fn get_update_detail(
+        &self,
+        media: MediaRef,
+        update_details: bool,
+        update_episodes: bool,
+    ) -> Result<MediaDetail> {{
+        let _ = (media, update_details, update_episodes);
+        Err(PluginError::Unsupported("update_detail".into()))
     }}
 
     fn resolve_stream(&self, request: StreamRequest) -> Result<ResolvedStream> {{
@@ -234,7 +229,7 @@ register_source!(Source);
 
 pub fn build(path: Option<&Path>, debug: bool) -> CliResult<PathBuf> {
     let dir = resolve_plugin_dir(path)?;
-    let manifest = read_manifest(&dir)?;
+    let manifest = manifest_for(&dir)?;
     let crate_name = crate_name(&dir)?;
     let mut command = Command::new("cargo");
     command.args(["build", "--target", "wasm32-unknown-unknown"]);
@@ -273,7 +268,7 @@ pub struct PackageOptions {
 
 pub fn package(path: Option<&Path>, options: PackageOptions) -> CliResult<PathBuf> {
     let dir = resolve_plugin_dir(path)?;
-    let manifest = read_manifest(&dir)?;
+    let manifest = manifest_for(&dir)?;
     let wasm_path = match options.wasm {
         Some(path) => absolute_from(&dir, &path),
         None if options.no_build => {
@@ -323,37 +318,12 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> Cli
             .map_err(|e| e.to_string())?;
         writer.write_all(&wasm).map_err(|e| e.to_string())?;
 
-        let icon_entry = manifest.icon_entry().unwrap_or(api::DEFAULT_ICON_ENTRY);
-        let icon_path = local_asset_path(dir, icon_entry);
-        if let Some(icon_path) = icon_path {
-            if icon_path.is_file() {
-                let icon = fs::read(&icon_path).map_err(|e| e.to_string())?;
-                writer
-                    .start_file(icon_entry, options)
-                    .map_err(|e| e.to_string())?;
-                writer.write_all(&icon).map_err(|e| e.to_string())?;
-            }
-        }
-        let locales_dir = dir.join("locales");
-        if locales_dir.is_dir() {
-            let mut entries: Vec<_> = fs::read_dir(&locales_dir)
-                .map_err(|e| e.to_string())?
-                .filter_map(|entry| entry.ok())
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
-                .collect();
-            entries.sort();
-            for path in entries {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let data = fs::read(&path).map_err(|e| e.to_string())?;
-                writer
-                    .start_file(format!("locales/{name}"), options)
-                    .map_err(|e| e.to_string())?;
-                writer.write_all(&data).map_err(|e| e.to_string())?;
-            }
-        }
+        let icon_path = ensure_icon(dir, manifest)?;
+        let icon = fs::read(&icon_path).map_err(|e| e.to_string())?;
+        writer
+            .start_file(api::DEFAULT_ICON_ENTRY, options)
+            .map_err(|e| e.to_string())?;
+        writer.write_all(&icon).map_err(|e| e.to_string())?;
         writer.finish().map_err(|e| e.to_string())?;
     }
     Ok(buffer.into_inner())
@@ -469,7 +439,7 @@ fn resolve_verify_target(path: Option<&Path>) -> CliResult<(PluginManifest, Vec<
 }
 
 fn verify_target_from_dir(dir: &Path) -> CliResult<(PluginManifest, Vec<u8>, String)> {
-    let manifest = read_manifest(dir)?;
+    let manifest = manifest_for(dir)?;
     let crate_name = crate_name(dir)?;
     let wasm_path = find_wasm(dir, &crate_name, "release")
         .or_else(|| find_wasm(dir, &crate_name, "debug"))
@@ -627,9 +597,8 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
                     "name": manifest.name,
                     "version": manifest.version,
                     "description": manifest.description,
-                    "language": manifest.language,
+                    "languages": manifest.languages,
                     "nsfw": manifest.nsfw,
-                    "capabilities": manifest.capabilities,
                     "abi_version": manifest.abi_version,
                     "file": file_name,
                     "size": size,
@@ -673,13 +642,133 @@ fn resolve_plugin_dir(path: Option<&Path>) -> CliResult<PathBuf> {
     Ok(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
-fn read_manifest(dir: &Path) -> CliResult<PluginManifest> {
-    let path = dir.join("manifest.json");
-    let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let manifest: PluginManifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid {}: {e}", path.display()))?;
+fn manifest_for(dir: &Path) -> CliResult<PluginManifest> {
+    let manifest = parse_cargo_manifest(dir)?;
     manifest.validate()?;
+    write_manifest(dir, &manifest)?;
     Ok(manifest)
+}
+
+fn write_manifest(dir: &Path, manifest: &PluginManifest) -> CliResult<()> {
+    let text = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())? + "\n";
+    fs::write(dir.join(api::MANIFEST_ENTRY), text).map_err(|e| e.to_string())
+}
+
+fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
+    let cargo_toml = dir.join("Cargo.toml");
+    let text = fs::read_to_string(&cargo_toml)
+        .map_err(|e| format!("cannot read {}: {e}", cargo_toml.display()))?;
+    let value: toml::Value =
+        toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", cargo_toml.display()))?;
+    let package = value
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{} has no [package] table", cargo_toml.display()))?;
+    let text_field = |key: &str| {
+        package
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    };
+    let crate_name = text_field("name")
+        .ok_or_else(|| format!("{} has no package.name", cargo_toml.display()))?;
+    let adp = package
+        .get("metadata")
+        .and_then(|metadata| metadata.get("adp"))
+        .and_then(toml::Value::as_table);
+    let adp_text = |key: &str| {
+        adp.and_then(|table| table.get(key))
+            .and_then(toml::Value::as_str)
+            .map(str::to_string)
+    };
+    let version = adp_text("version")
+        .or_else(|| text_field("version"))
+        .unwrap_or_else(|| "0.1.0".into());
+    let id = adp_text("id").unwrap_or_else(|| sanitize_id(&crate_name));
+    let name = adp_text("name").unwrap_or_else(|| crate_name.replace('_', " "));
+    let homepage = text_field("homepage")
+        .or_else(|| adp_text("homepage"))
+        .unwrap_or_default();
+    let description = text_field("description").or_else(|| adp_text("description"));
+    let license = text_field("license").or_else(|| adp_text("license"));
+    let author = text_field("authors").or_else(|| adp_text("author"));
+    let nsfw = adp
+        .and_then(|table| table.get("nsfw"))
+        .and_then(toml::Value::as_bool);
+    let languages = adp
+        .and_then(|table| table.get("languages"))
+        .and_then(toml::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec!["vi".to_string()]);
+    Ok(PluginManifest {
+        schema_version: api::PACKAGE_SCHEMA_VERSION,
+        id,
+        name,
+        version,
+        homepage,
+        description,
+        languages,
+        nsfw,
+        abi_version: api::ABI_VERSION,
+        author,
+        license,
+        wasm: Some("plugin.wasm".into()),
+    })
+}
+
+/// Resolve the package icon: use an existing `icon.png`, otherwise fetch the
+/// homepage favicon and convert it to PNG so every package ships a real icon.
+fn ensure_icon(dir: &Path, manifest: &PluginManifest) -> CliResult<PathBuf> {
+    let path = dir.join(api::DEFAULT_ICON_ENTRY);
+    if path.is_file() {
+        let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if size > 0 {
+            return Ok(path);
+        }
+    }
+    let homepage = manifest.homepage.trim();
+    if homepage.is_empty() {
+        return Err(format!(
+            "{} is missing; add an icon.png or set the package homepage to fetch its favicon",
+            path.display()
+        ));
+    }
+    let base = homepage.trim_end_matches('/');
+    let favicon_url = format!("{base}/favicon.ico");
+    let agent = ureq::AgentBuilder::new()
+        .user_agent(http_client_agent())
+        .timeout(Duration::from_secs(15))
+        .redirects(5)
+        .build();
+    let response = agent
+        .get(&favicon_url)
+        .call()
+        .map_err(|error| format!("cannot fetch {favicon_url}: {error}"))?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read {favicon_url}: {error}"))?;
+    let image = image::load_from_memory(&bytes)
+        .map_err(|error| format!("cannot decode {favicon_url}: {error}"))?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| format!("cannot encode {favicon_url} as png: {error}"))?;
+    fs::write(&path, &png).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn http_client_agent() -> &'static str {
+    "adp-cli/0.1 (+https://github.com/anime-vsub/adp_plugin_sdk)"
 }
 
 fn crate_name(dir: &Path) -> CliResult<String> {
@@ -774,13 +863,6 @@ fn write_file(path: &Path, content: impl AsRef<[u8]>, force: bool) -> CliResult<
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
-fn local_asset_path(dir: &Path, entry: &str) -> Option<PathBuf> {
-    if entry.contains('/') || entry.contains('\\') || entry.contains("..") {
-        return None;
-    }
-    Some(dir.join(entry))
-}
-
 fn absolute_from(dir: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -871,23 +953,6 @@ mod tests {
         }
     }
 
-    fn manifest_json() -> String {
-        serde_json::to_string_pretty(&json!({
-            "schema_version": 1,
-            "id": "demo",
-            "name": "Demo Source",
-            "version": "0.2.0",
-            "homepage": "https://example.test",
-            "description": "fixture source",
-            "language": "vi",
-            "nsfw": false,
-            "abi_version": 1,
-            "capabilities": ["home", "search"],
-            "wasm": "plugin.wasm"
-        }))
-        .unwrap()
-    }
-
     fn valid_wasm() -> Vec<u8> {
         wat::parse_str(
             r#"(module
@@ -905,7 +970,24 @@ mod tests {
     fn fixture_plugin(label: &str) -> (TempDir, PathBuf) {
         let temp = TempDir::new(label);
         let dir = temp.path();
-        fs::write(dir.join("manifest.json"), manifest_json()).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            r#"[package]
+name = "demo"
+version = "0.2.0"
+edition = "2021"
+description = "fixture source"
+homepage = "https://example.test"
+license = "MIT"
+
+[package.metadata.adp]
+id = "demo"
+name = "Demo Source"
+languages = ["vi"]
+nsfw = false
+"#,
+        )
+        .unwrap();
         fs::write(dir.join("plugin.wasm"), valid_wasm()).unwrap();
         fs::write(dir.join("icon.png"), b"png").unwrap();
         let adp = package(
@@ -930,7 +1012,7 @@ mod tests {
             path: Some(dir.clone()),
             id: Some("Sample Source".into()),
             name: Some("Sample Source".into()),
-            language: "vi".into(),
+            languages: vec!["vi".into()],
             homepage: "https://example.test".into(),
             sdk_path: Some(sdk.clone()),
             force,
@@ -938,8 +1020,10 @@ mod tests {
         init(options(false)).unwrap();
         assert!(dir.join("manifest.json").is_file());
         assert!(dir.join("src/lib.rs").is_file());
-        assert!(dir.join("locales/en.json").is_file());
+        assert!(!dir.join("locales").exists());
         assert!(dir.join("icon.png").is_file());
+        let gitignore = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gitignore.contains("manifest.json"));
         let config = fs::read_to_string(dir.join(".cargo/config.toml")).unwrap();
         assert!(config.contains("getrandom_backend=\"custom\""));
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
@@ -967,7 +1051,7 @@ mod tests {
             path: Some(dir.clone()),
             id: Some("remote".into()),
             name: Some("Remote Source".into()),
-            language: "vi".into(),
+            languages: vec!["vi".into()],
             homepage: "https://example.test".into(),
             sdk_path: None,
             force: false,
@@ -1013,8 +1097,23 @@ mod tests {
         let wasm_path = temp.path().join("bad.wasm");
         let bad = wat::parse_str(r#"(module (memory (export "memory") 1))"#).unwrap();
         fs::write(&wasm_path, bad).unwrap();
-        let json = temp.path().join("manifest.json");
-        fs::write(&json, manifest_json()).unwrap();
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            r#"[package]
+name = "demo"
+version = "0.2.0"
+edition = "2021"
+description = "fixture source"
+homepage = "https://example.test"
+
+[package.metadata.adp]
+id = "demo"
+name = "Demo Source"
+languages = ["vi"]
+"#,
+        )
+        .unwrap();
+        fs::write(temp.path().join("icon.png"), b"png").unwrap();
         let error = package(
             Some(temp.path()),
             PackageOptions {

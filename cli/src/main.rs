@@ -32,9 +32,14 @@ enum Command {
         /// Human-readable source name
         #[arg(long)]
         name: Option<String>,
-        /// Primary content language (BCP-47 tag)
-        #[arg(long, default_value = "vi")]
-        language: String,
+        /// Content languages (BCP-47 tags; repeat or comma-separate)
+        #[arg(
+            long = "language",
+            visible_alias = "languages",
+            value_delimiter = ',',
+            default_value = "vi"
+        )]
+        languages: Vec<String>,
         /// Homepage of the source
         #[arg(long, default_value = "https://example.com")]
         homepage: String,
@@ -115,7 +120,7 @@ fn main() {
             path,
             id,
             name,
-            language,
+            languages,
             homepage,
             sdk_path,
             force,
@@ -123,7 +128,7 @@ fn main() {
             path,
             id,
             name,
-            language,
+            languages,
             homepage,
             sdk_path,
             force,

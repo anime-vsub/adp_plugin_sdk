@@ -10,46 +10,24 @@ use crate::error::Result;
 pub trait SourcePlugin: Send + Sync {
     fn meta(&self) -> SourceMeta;
 
-    fn supports(&self, capability: Capability) -> bool {
-        self.meta().capabilities.contains(&capability)
-    }
-
     /// Home page sections (curated rows, latest, etc.).
     fn get_home(&self) -> Result<HomeFeed>;
 
     fn search(&self, query: SearchQuery) -> Result<SearchPage>;
 
-    fn get_detail(&self, media: MediaRef) -> Result<MediaDetail>;
-
-    /// Convenience default: detail already carries the episode lists.
-    fn get_episodes(&self, media: MediaRef) -> Result<Vec<ServerGroup>> {
-        Ok(self.get_detail(media)?.groups)
-    }
-
-    /// Episode list for one season returned by [`SourcePlugin::get_detail`].
+    /// Fetch the series detail and/or its episodes in one call.
     ///
-    /// The default handles the two common cases without extra code: a source
-    /// that only uses the flat single-season page ignores `season` and returns
-    /// its detail groups, while a source whose seasons are independent pages
-    /// reuses `get_episodes` with the season's own media reference. Plugins that
-    /// pack several seasons into one response should override this.
-    fn get_season_episodes(
+    /// `media` may point at a season page (see [`MediaSeason::as_media_ref`]).
+    /// The returned [`MediaDetail`] folds the server groups and episodes into
+    /// `groups`; when `update_details` is false a source may return a sparse
+    /// detail carrying only the refreshed episode fields, and when
+    /// `update_episodes` is false it may skip building the episode lists.
+    fn get_update_detail(
         &self,
         media: MediaRef,
-        season: Option<MediaSeason>,
-    ) -> Result<Vec<ServerGroup>> {
-        match season {
-            Some(season) => {
-                let season_ref = season.as_media_ref(&media);
-                if season_ref == media {
-                    self.get_episodes(media)
-                } else {
-                    self.get_episodes(season_ref)
-                }
-            }
-            None => self.get_episodes(media),
-        }
-    }
+        update_details: bool,
+        update_episodes: bool,
+    ) -> Result<MediaDetail>;
 
     fn resolve_stream(&self, request: StreamRequest) -> Result<ResolvedStream>;
 

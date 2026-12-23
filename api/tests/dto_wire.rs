@@ -2,9 +2,8 @@
 //! filters and metadata category links.
 
 use api::{
-    layout, parse_capability, AnimeWithEpisode, Capability, CategoryLink, Episode, Filter,
-    FilterItem, FilterKind, FilterValue, HomeLink, HomeSection, Listing, ListingKind, PagedRequest,
-    SearchQuery, SortFilterDefault,
+    layout, AnimeWithEpisode, CategoryLink, Episode, Filter, FilterItem, FilterKind, FilterValue,
+    HomeLink, HomeSection, Listing, ListingKind, PagedRequest, SearchQuery, SortFilterDefault,
 };
 use serde_json::json;
 
@@ -214,12 +213,4 @@ fn metadata_category_links_carry_filter_values() {
     assert_eq!(round_trip.source_id.as_deref(), Some("demo"));
     assert_eq!(round_trip.release_year, Some(link));
     assert_eq!(round_trip.genre_links.unwrap().len(), 1);
-}
-
-#[test]
-fn listings_and_filter_capabilities_are_advertised() {
-    assert_eq!(parse_capability("listings"), Ok(Capability::Listings));
-    assert_eq!(parse_capability("listing"), Ok(Capability::Listings));
-    assert_eq!(parse_capability("filters"), Ok(Capability::Filters));
-    assert_eq!(parse_capability("filter"), Ok(Capability::Filters));
 }

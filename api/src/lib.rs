@@ -16,8 +16,8 @@ pub use dto::*;
 pub use error::{PluginError, Result};
 pub use http::{HttpMethod, HttpRequest, HttpResponse, HttpTransport};
 pub use manifest::{
-    parse_capability, PluginManifest, ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY,
-    PACKAGE_SCHEMA_VERSION, WASM_ENTRY,
+    PluginManifest, ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY, PACKAGE_SCHEMA_VERSION,
+    WASM_ENTRY,
 };
 pub use plugin::SourcePlugin;
 pub use protocol::{CallRequest, CallResponse, WireError};
