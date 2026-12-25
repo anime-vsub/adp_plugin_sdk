@@ -742,18 +742,19 @@ fn ensure_icon(dir: &Path, manifest: &PluginManifest) -> CliResult<PathBuf> {
     }
     let base = homepage.trim_end_matches('/');
     let favicon_url = format!("{base}/favicon.ico");
-    let agent = ureq::AgentBuilder::new()
+    let client = reqwest::blocking::Client::builder()
         .user_agent(http_client_agent())
         .timeout(Duration::from_secs(15))
-        .redirects(5)
-        .build();
-    let response = agent
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|error| format!("cannot create HTTP client: {error}"))?;
+    let response = client
         .get(&favicon_url)
-        .call()
+        .send()
+        .and_then(|response| response.error_for_status())
         .map_err(|error| format!("cannot fetch {favicon_url}: {error}"))?;
     let mut bytes = Vec::new();
     response
-        .into_reader()
         .take(2 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("cannot read {favicon_url}: {error}"))?;
@@ -1075,7 +1076,7 @@ nsfw = false
 
         let mut archive = zip::ZipArchive::new(fs::File::open(&adp).unwrap()).unwrap();
         let mut names: Vec<_> = (0..archive.len())
-            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .map(|index| archive.by_index(index).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
         assert_eq!(names, vec!["icon.png", "manifest.json", "plugin.wasm"]);

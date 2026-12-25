@@ -219,7 +219,6 @@ fn metadata_category_links_carry_filter_values() {
     assert_eq!(round_trip.genre_links.unwrap().len(), 1);
 }
 
-
 #[test]
 fn media_card_uses_language_tagged_titles() {
     let value = serde_json::to_value(card()).unwrap();

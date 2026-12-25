@@ -15,7 +15,7 @@ This repository contains three crates:
 | `sdk` | lib (guest) | `register_plugin!` / `register_source!`, logging, HTTP/cache host bindings, `dom_query` HTML helpers and `boa_engine` JavaScript evaluation linked into the wasm module. |
 | `cli` | bin `adp` | `init`, `build`, `package`, `verify`, `serve`, `repo index`. |
 
-Minimum Rust: **1.86**. Plugin guests always build for `wasm32-unknown-unknown`:
+Minimum Rust: **1.101**. Plugin guests always build for `wasm32-unknown-unknown`:
 
 ```bash
 rustup target add wasm32-unknown-unknown

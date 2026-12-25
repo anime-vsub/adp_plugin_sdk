@@ -10,11 +10,10 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.86"
+rust-version = "1.101"
 
 [workspace.dependencies]
 api = { path = "api" }
-sdk = { path = "sdk" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,10 +21,13 @@ thiserror = "2"
 dom_query = "0.30"
 boa_engine = { version = "0.22", default-features = false }
 getrandom = "0.4"
-zip = { version = "4", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 clap = { version = "4", features = ["derive"] }
 wasmparser = "0.264"
 wat = "=1.264.0"
-toml = "0.8"
-ureq = "2"
+toml = "1.2"
+reqwest = { version = "0.13", features = ["blocking"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+
+[profile.release]
+trim-paths = "object"
