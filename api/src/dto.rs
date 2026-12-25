@@ -212,6 +212,17 @@ pub struct Filter {
     pub kind: FilterKind,
 }
 
+/// One additional title with an explicit, optional language tag.
+///
+/// `language` is a BCP-47 tag such as `"vi"`, `"en"`, `"ja"` or `"zh-Hans"`
+/// when the source can identify it. Use `None` when the source does not know
+/// the language; never infer it from the position or field name.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalizedTitle {
+    pub language: Option<String>,
+    pub title: String,
+}
+
 /// A poster/card as shown in any grid or carousel.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaCard {
@@ -222,9 +233,10 @@ pub struct MediaCard {
     pub title: String,
     /// Raw/original title as printed by the source.
     pub original_title: Option<String>,
-    /// Vietnamese title, when the source splits `Title VN -- Title EN`.
-    pub title_vn: Option<String>,
-    pub title_en: Option<String>,
+    /// Additional titles with explicit language metadata (or `None` when
+    /// the source does not know the language). Locale-agnostic by design.
+    #[serde(default)]
+    pub titles: Vec<LocalizedTitle>,
     pub poster: Option<String>,
     /// Wide banner/backdrop art for hero banners and detail pages.
     pub backdrop: Option<String>,

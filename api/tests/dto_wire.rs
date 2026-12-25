@@ -12,6 +12,10 @@ fn card() -> api::MediaCard {
         id: "series-1".into(),
         url: "https://example.test/series-1".into(),
         title: "Rich Show".into(),
+        titles: vec![api::LocalizedTitle {
+            language: Some("ja".into()),
+            title: "リッチショー".into(),
+        }],
         badges: vec!["Vietsub".into()],
         ..Default::default()
     }
@@ -213,4 +217,16 @@ fn metadata_category_links_carry_filter_values() {
     assert_eq!(round_trip.source_id.as_deref(), Some("demo"));
     assert_eq!(round_trip.release_year, Some(link));
     assert_eq!(round_trip.genre_links.unwrap().len(), 1);
+}
+
+
+#[test]
+fn media_card_uses_language_tagged_titles() {
+    let value = serde_json::to_value(card()).unwrap();
+    assert!(value.get("title_vn").is_none());
+    assert!(value.get("title_en").is_none());
+    assert_eq!(value["titles"][0]["language"], "ja");
+    assert_eq!(value["titles"][0]["title"], "リッチショー");
+    let round_trip: api::MediaCard = serde_json::from_value(value).unwrap();
+    assert_eq!(round_trip, card());
 }
