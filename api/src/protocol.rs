@@ -6,7 +6,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::PluginError;
+use crate::{
+    Filter, HomeFeed, Listing, ListingRequest, MediaCard, MediaDetail, RecommendationsRequest,
+    ResolvedStream, SearchPage, SearchQuery, SourceMeta, StreamRequest, UpdateDetailRequest,
+    PluginError,
+};
 
 /// One `adp_call` request: operation name plus JSON payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,3 +124,73 @@ impl WireError {
         }
     }
 }
+
+
+/// Binary (postcard) call envelope used by the wasm ABI and SDK.
+///
+/// Compared with the legacy JSON envelope this carries typed DTOs directly and
+/// keeps only the encoded result payload as bytes, avoiding intermediate
+/// `serde_json::Value` trees inside the wasm fuel budget.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PluginCall {
+    Meta,
+    GetHome,
+    Search(SearchQuery),
+    GetUpdateDetail(UpdateDetailRequest),
+    ResolveStream(StreamRequest),
+    GetRecommendations(RecommendationsRequest),
+    GetListings,
+    GetListing(ListingRequest),
+    GetFilters,
+}
+
+impl PluginCall {
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::Meta => "meta",
+            Self::GetHome => "get_home",
+            Self::Search(_) => "search",
+            Self::GetUpdateDetail(_) => "get_update_detail",
+            Self::ResolveStream(_) => "resolve_stream",
+            Self::GetRecommendations(_) => "get_recommendations",
+            Self::GetListings => "get_listings",
+            Self::GetListing(_) => "get_listing",
+            Self::GetFilters => "get_filters",
+        }
+    }
+}
+
+/// Binary response returned by the guest `adp_call` export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub data: Option<Vec<u8>>,
+    #[serde(default)]
+    pub error: Option<WireError>,
+}
+
+impl BinaryResponse {
+    pub fn ok<T: Serialize>(value: T) -> std::result::Result<Self, PluginError> {
+        let data = postcard::to_allocvec(&value)
+            .map_err(|e| PluginError::Internal(format!("failed to encode response: {e}")))?;
+        Ok(Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+        })
+    }
+
+    pub fn err(error: &PluginError) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(WireError::from(error)),
+        }
+    }
+}
+
+// Ensure every DTO accepted/produced by the binary ABI keeps its serialization
+// contract even when only imported for protocol type checking.
+#[allow(dead_code)]
+fn _protocol_types(_: Option<(SourceMeta, HomeFeed, SearchPage, MediaDetail, ResolvedStream, Vec<MediaCard>, Vec<Listing>, Vec<Filter>)>) {}

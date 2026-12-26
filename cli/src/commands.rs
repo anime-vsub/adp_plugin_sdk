@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use api::PluginManifest;
+use api::{PluginFormat, PluginManifest};
 use serde_json::json;
 use zip::write::SimpleFileOptions;
 
@@ -27,6 +27,7 @@ pub struct InitOptions {
     pub homepage: String,
     pub sdk_path: Option<PathBuf>,
     pub force: bool,
+    pub format: PluginFormat,
 }
 
 type CliResult<T> = Result<T, String>;
@@ -47,11 +48,11 @@ pub fn init(options: InitOptions) -> CliResult<()> {
     let crate_name = format!("adp_{}", id.replace('-', "_"));
     let name = options.name.unwrap_or_else(|| dir_name.clone());
     // Path dependencies are opt-in only; the default is the published repository.
+    // Generated plugins always reference the published GitHub SDK by default.
+    // Local path dependencies are opt-in via `--sdk-path` for SDK development.
     let sdk_path = match options.sdk_path {
         Some(path) => normalize_sdk_dir(&path).or(Some(path)),
-        None => std::env::var("ADP_SDK_PATH")
-            .ok()
-            .and_then(|value| normalize_sdk_dir(Path::new(&value))),
+        None => None,
     };
     let languages = if options.languages.is_empty() {
         vec!["vi".to_string()]
@@ -76,7 +77,10 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         abi_version: api::ABI_VERSION,
         author: None,
         license: Some("MIT".into()),
-        wasm: Some("plugin.wasm".into()),
+        wasm: (options.format == PluginFormat::Wasm).then(|| api::WASM_ENTRY.into()),
+        format: options.format,
+        entry: (options.format != PluginFormat::Wasm)
+            .then(|| options.format.default_entry().to_string()),
     };
     manifest.validate()?;
 
@@ -105,7 +109,19 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         }
     };
 
-    let cargo_toml = format!(
+    // Keep `[package.metadata.adp]` terse in plugin Cargo.toml files:
+    // `wasm`, `text`, `ast` or `bytecode` (long names remain accepted).
+    let cargo_format = match options.format {
+        PluginFormat::Wasm => "wasm",
+        PluginFormat::RhaiText => "text",
+        PluginFormat::RhaiAst => "ast",
+        PluginFormat::RhaiBytecode => "bytecode",
+    };
+    let format_line = match options.format {
+        PluginFormat::Wasm => String::new(),
+        _ => format!("format = {cargo_format:?}\n"),
+    };
+    let common = format!(
         r#"[package]
 name = "{crate_name}"
 version = "0.1.0"
@@ -119,7 +135,14 @@ id = {id:?}
 name = {name:?}
 languages = [{languages_toml}]
 nsfw = false
-
+{format_line}"#,
+        homepage = options.homepage,
+    );
+    // Rhai sources are interpreted/bundled by the app and never compiled to
+    // WebAssembly, so their Cargo manifest only carries package metadata.
+    let cargo_toml = if options.format == PluginFormat::Wasm {
+        format!(
+            r#"{common}
 [lib]
 crate-type = ["cdylib", "rlib"]
 
@@ -133,32 +156,60 @@ opt-level = "s"
 lto = true
 panic = "abort"
 strip = true
-"#,
-        homepage = options.homepage,
-    );
+"#
+        )
+    } else {
+        common
+    };
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     write_file(&dir.join("Cargo.toml"), cargo_toml, options.force)?;
-    write_file(
-        &dir.join(".cargo/config.toml"),
-        "[target.wasm32-unknown-unknown]\nrustflags = [\"--cfg\", 'getrandom_backend=\"custom\"']\n",
-        options.force,
-    )?;
-    write_file(
-        &dir.join(".gitignore"),
-        "/manifest.json\n/target/\n*.wasm\n*.adp\n",
-        false,
-    )
-    .or_else(|error| {
-        if error.contains("already exists") {
-            Ok(())
-        } else {
-            Err(error)
-        }
-    })?;
-    write_file(
-        &dir.join("src/lib.rs"),
-        starter_source(&id, &name),
-        options.force,
-    )?;
+    if options.format == PluginFormat::Wasm {
+        write_file(
+            &dir.join(".cargo/config.toml"),
+            "[target.wasm32-unknown-unknown]\nrustflags = [\"--cfg\", 'getrandom_backend=\"custom\"']\n",
+            options.force,
+        )?;
+        write_file(
+            &dir.join(".gitignore"),
+            "/manifest.json\n/target/\n*.wasm\n*.adp\n",
+            false,
+        )
+        .or_else(|error| {
+            if error.contains("already exists") {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
+        write_file(
+            &dir.join("src/lib.rs"),
+            starter_source(&id, &name),
+            options.force,
+        )?;
+    } else {
+        write_file(
+            &dir.join(".gitignore"),
+            "/manifest.json\n/target/\n*.wasm\n*.grain\n*.adp\n",
+            false,
+        )
+        .or_else(|error| {
+            if error.contains("already exists") {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
+        write_file(
+            &dir.join("lib.rhai"),
+            starter_rhai_lib(),
+            options.force,
+        )?;
+        write_file(
+            &dir.join("main.rhai"),
+            starter_rhai_source(&id, &name),
+            options.force,
+        )?;
+    }
     // The manifest is generated from Cargo.toml and gitignored; create it now
     // so editors can inspect the effective package metadata.
     write_manifest(&dir, &manifest)?;
@@ -169,6 +220,435 @@ strip = true
     }
     println!("Initialized plugin `{id}` in {}", dir.display());
     println!("Next: adp package {}", dir.display());
+    Ok(())
+}
+
+fn resolve_repo_root(repo: Option<&Path>) -> CliResult<PathBuf> {
+    let root = match repo {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    Ok(fs::canonicalize(&root).unwrap_or(root))
+}
+
+/// Initialize the directory layout of a plugin monorepo.
+pub fn repo_init_repository(path: Option<&Path>, force: bool) -> CliResult<()> {
+    let root = match path {
+        Some(path) => {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(path)
+            }
+        }
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    fs::create_dir_all(root.join("sources")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("public")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join(".github/workflows")).map_err(|e| e.to_string())?;
+
+    let gitignore = root.join(".gitignore");
+    if force || !gitignore.exists() {
+        fs::write(
+            &gitignore,
+            "target/\n*.wasm\n**/target/\n*.adp\n!public/*.adp\nsources/*/manifest.json\n",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let title = root
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "plugin-repo".to_string());
+    let readme = root.join("README.md");
+    if force || !readme.exists() {
+        fs::write(
+            &readme,
+            format!(
+                r#"# {title}
+
+ani_dub plugin repository. Each source lives in `sources/<id>` and every
+published package is built into `public/` (served from the `gh-pages` branch).
+
+## Layout
+
+```text
+sources/<id>/   Plugin source (Cargo.toml metadata + main.wasm / main.rhai)
+public/         Built .adp packages and generated index.json
+```
+
+## Add a plugin
+
+```bash
+adp repo add my-source --id my-source --name "My Source" --language vi
+# Wasm plugin (default): Cargo.toml depends on the published GitHub SDK.
+adp repo add my-rhai --id my-rhai --format text
+adp repo add my-ast  --id my-ast  --format ast
+adp repo add my-grain --id my-grain --format bytecode
+```
+
+Rhai formats are configured in `[package.metadata.adp]` in `Cargo.toml`:
+`format = "text"`, `format = "ast"` or `format = "bytecode"`. Rhai is never
+compiled to WebAssembly; `text` packages `main.rhai`, `ast` packages `main.ast`
+and `bytecode` packages `main.grain`.
+
+## Build and publish
+
+```bash
+adp repo list
+adp repo check
+adp repo build --base-url https://raw.githubusercontent.com/<owner>/<repo>/gh-pages
+```
+
+GitHub Actions runs the same build on pushes to `main` and force-publishes only
+`public/` to the `gh-pages` branch. Generated packages and index files are never
+committed to `main`. The app installs this repository from:
+
+```text
+https://raw.githubusercontent.com/<owner>/<repo>/gh-pages/index.json
+```
+"#
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let agents = root.join("AGENTS.md");
+    if force || !agents.exists() {
+        fs::write(
+            &agents,
+            r#"# Agent Guide - ani_dub plugin repository
+
+## Layout
+
+- `sources/<id>/`: one plugin per directory. Metadata lives in
+  `[package.metadata.adp]` inside `Cargo.toml`.
+- `public/`: generated `.adp` packages and `index.json`. Do not commit generated
+  build output to the main branch; CI publishes it to `gh-pages`.
+
+## Conventions
+
+- Wasm plugins depend on the published GitHub SDK:
+  `sdk = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }`
+  and the matching `api` dependency. Use `--sdk-path` only for local SDK work.
+- Rust plugins always build to wasm, so they omit `format` in
+  `[package.metadata.adp]`. Rhai plugins use `format = "text" | "ast" | "bytecode"`;
+  Rhai cannot be compiled to wasm.
+- Keep `[package.metadata.adp]` terse: `format`, `id`, `name`, `languages`,
+  `nsfw`, `homepage`/`version` where needed.
+- Entry names are `main.wasm`, `main.rhai`, `main.ast` or `main.grain`.
+- Rhai modules are sibling `.rhai` files imported with `import "lib.rhai" as lib;`.
+
+## Commands
+
+```bash
+adp repo list
+adp repo add <id> --id <id> --name "Display Name" --language vi --format wasm|text|ast|bytecode
+adp repo check
+adp repo build --base-url <published-public-url>
+adp repo index public --out public/index.json --base-url <published-public-url>
+```
+
+CI (`.github/workflows/build.yml`) checks formatting, clippy, tests, plugin
+sources, builds every source and pushes `public/` to the `gh-pages` branch;
+never commit generated output back to `main`.
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let workflow = root.join(".github/workflows/build.yml");
+    if force || !workflow.exists() {
+        fs::write(
+            &workflow,
+            r#"name: Build plugins
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install adp CLI
+        run: cargo install --git https://github.com/anime-vsub/adp_plugin_sdk cli --force
+
+      - name: Check Cargo.toml and source code
+        run: adp repo check
+
+      - name: Format, clippy and tests
+        run: |
+          set -euo pipefail
+          for dir in sources/*; do
+            [ -f "$dir/Cargo.toml" ] || continue
+            [ -f "$dir/src/lib.rs" ] || continue
+            echo "::group::checks in $dir"
+            (cd "$dir" && cargo fmt -- --check)
+            (cd "$dir" && cargo clippy --target wasm32-unknown-unknown -- -D warnings)
+            (cd "$dir" && cargo test)
+            echo "::endgroup::"
+          done
+
+      - name: Build plugin packages
+        run: |
+          BASE_URL="https://raw.githubusercontent.com/${{ github.repository }}/gh-pages"
+          adp repo build --base-url "$BASE_URL"
+
+      - name: Publish public to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          publish_branch: gh-pages
+          force_orphan: true
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    println!("Initialized plugin repository in {}", root.display());
+    Ok(())
+}
+
+pub struct RepoAddOptions {
+    pub id: String,
+    pub name: Option<String>,
+    pub languages: Vec<String>,
+    pub homepage: String,
+    pub sdk_path: Option<PathBuf>,
+    pub force: bool,
+    pub format: PluginFormat,
+    pub repo: Option<PathBuf>,
+}
+
+/// Add one plugin source under `<repo>/sources/<id>`.
+pub fn repo_add(options: RepoAddOptions) -> CliResult<()> {
+    let root = resolve_repo_root(options.repo.as_deref())?;
+    if !root.join("sources").is_dir() {
+        return Err(format!(
+            "`{}` is not a plugin repository (missing `sources/`); run `adp repo init` first",
+            root.display()
+        ));
+    }
+    let id = sanitize_id(&options.id);
+    let dir = root.join("sources").join(&id);
+    let name = options.name.unwrap_or_else(|| id.clone());
+    init(InitOptions {
+        path: Some(dir.clone()),
+        id: Some(id.clone()),
+        name: Some(name),
+        languages: options.languages,
+        homepage: options.homepage,
+        sdk_path: options.sdk_path,
+        force: options.force,
+        format: options.format,
+    })?;
+    println!("Repository plugin `{id}` created in {}", dir.display());
+    println!(
+        "Next: adp package {} --out public/{id}.adp",
+        dir.display()
+    );
+    println!("Then: adp repo build --base-url <published-public-url>");
+    Ok(())
+}
+
+/// List the plugin sources in a repository.
+pub fn repo_list(repo: Option<&Path>) -> CliResult<()> {
+    let root = resolve_repo_root(repo)?;
+    let sources = root.join("sources");
+    if !sources.is_dir() {
+        return Err(format!("`{}` has no `sources/` directory", root.display()));
+    }
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(&sources).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() && path.join("Cargo.toml").is_file() {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    for dir in dirs {
+        let manifest = parse_cargo_manifest(&dir)?;
+        println!(
+            "{}  {}  v{}  [{}]  {}",
+            manifest.id,
+            manifest.name,
+            manifest.version,
+            manifest.format.as_str(),
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// Check metadata and source for every plugin source in a repository.
+pub fn repo_check(repo: Option<&Path>) -> CliResult<()> {
+    let root = resolve_repo_root(repo)?;
+    let sources = root.join("sources");
+    if !sources.is_dir() {
+        return Err(format!(
+            "repository `{}` has no `sources/` directory",
+            root.display()
+        ));
+    }
+    let mut plugin_dirs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(&sources).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() && path.join("Cargo.toml").is_file() {
+            plugin_dirs.push(path);
+        }
+    }
+    plugin_dirs.sort();
+    if plugin_dirs.is_empty() {
+        return Err(format!(
+            "no plugin sources found under `{}`",
+            sources.display()
+        ));
+    }
+    let count = plugin_dirs.len();
+    for dir in plugin_dirs {
+        check(Some(&dir))?;
+    }
+    println!("Checked {count} plugin source(s)");
+    Ok(())
+}
+
+/// Validate metadata and source code without producing a `.adp` package.
+///
+/// Rust crates run `cargo check --target wasm32-unknown-unknown`; Rhai plugins
+/// compile every source/module file and validate `[package.metadata.adp]`.
+pub fn check(path: Option<&Path>) -> CliResult<()> {
+    let dir = resolve_plugin_dir(path)?;
+    let manifest = manifest_for(&dir)?;
+    if manifest.format.is_rhai() {
+        let main_source = dir.join("main.rhai");
+        let main_source = if main_source.is_file() {
+            main_source
+        } else {
+            dir.join(manifest.entry_path())
+        };
+        if !main_source.is_file() {
+            return Err(format!(
+                "Rhai entry source `{}` is missing",
+                main_source.display()
+            ));
+        }
+        let modules = collect_rhai_modules(&dir);
+        if modules.is_empty() {
+            return Err(format!("no Rhai source files found in {}", dir.display()));
+        }
+        for (name, bytes) in &modules {
+            let source = std::str::from_utf8(bytes)
+                .map_err(|_| format!("Rhai source `{name}` is not valid UTF-8"))?;
+            rhai_engine()
+                .compile(source)
+                .map_err(|e| format!("Rhai compile error in `{name}`: {e}"))?;
+        }
+        println!("OK {} (Rhai source check)", manifest.id);
+        println!("  format:      {}", manifest.format.as_str());
+        println!("  source:      {}", main_source.display());
+        println!("  modules:     {}", modules.len());
+        return Ok(());
+    }
+
+    let mut command = Command::new("cargo");
+    command.args(["check", "--target", "wasm32-unknown-unknown"]);
+    command.current_dir(&dir);
+    let existing = std::env::var("RUSTFLAGS").unwrap_or_default();
+    let rustflags = if existing.contains("getrandom_backend") {
+        existing
+    } else if existing.trim().is_empty() {
+        CUSTOM_GETRANDOM_CFG.to_string()
+    } else {
+        format!("{existing} {CUSTOM_GETRANDOM_CFG}")
+    };
+    command.env("RUSTFLAGS", rustflags);
+    let status = command
+        .status()
+        .map_err(|e| format!("failed to run cargo: {e}"))?;
+    if !status.success() {
+        return Err(format!("cargo check failed for plugin `{}`", manifest.id));
+    }
+    println!("OK {} (cargo check wasm32-unknown-unknown)", manifest.id);
+    Ok(())
+}
+
+/// Build and package every source under `<repo>/sources/` into an output
+/// directory (normally `public/`) and regenerate its `index.json`.
+pub fn repo_build(
+    repo: Option<&Path>,
+    out: Option<PathBuf>,
+    base_url: &str,
+    debug: bool,
+) -> CliResult<()> {
+    let root = resolve_repo_root(repo)?;
+    let sources = root.join("sources");
+    if !sources.is_dir() {
+        return Err(format!(
+            "repository `{}` has no `sources/` directory",
+            root.display()
+        ));
+    }
+    let out_dir = out
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        })
+        .unwrap_or_else(|| root.join("public"));
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    let mut plugin_dirs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(&sources).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() && path.join("Cargo.toml").is_file() {
+            plugin_dirs.push(path);
+        }
+    }
+    plugin_dirs.sort();
+    if plugin_dirs.is_empty() {
+        return Err(format!(
+            "no plugin sources found under `{}`",
+            sources.display()
+        ));
+    }
+
+    let count = plugin_dirs.len();
+    for dir in plugin_dirs {
+        let manifest = manifest_for(&dir)?;
+        let out_path = out_dir.join(format!("{}.adp", manifest.id));
+        package(
+            Some(&dir),
+            PackageOptions {
+                out: Some(out_path),
+                no_build: false,
+                wasm: None,
+                entry: None,
+                format: None,
+                debug,
+            },
+        )?;
+    }
+    repo_index(&out_dir, Some(&out_dir.join("index.json")), base_url)?;
+    println!("Built {count} plugin(s) into {}", out_dir.display());
     Ok(())
 }
 
@@ -227,9 +707,108 @@ register_source!(Source);
     )
 }
 
+fn starter_rhai_lib() -> String {
+    r#"// Shared helpers for this Rhai source.
+// Imported from main.rhai via `import "lib.rhai" as lib;`.
+fn empty_sections() {
+    []
+}
+
+fn source_name(name) {
+    name
+}
+
+// Minimal StreamSource map for the resolve_stream entry.
+fn stream_source(url) {
+    #{
+        kind: "Hls",
+        url: url,
+        name: "Rhai Player",
+        quality: (),
+        language: "vi",
+        video_id: (),
+        referer: (),
+        user_agent: (),
+        headers: [],
+        is_content: false,
+        subtitles: (),
+        intro: (),
+        outro: (),
+        dub: (),
+        dub_fallback_url: (),
+        hint: #{ speed_segments: [], default_speed: 1.0 }
+    }
+}
+"#
+    .to_string()
+}
+
+fn starter_rhai_source(id: &str, name: &str) -> String {
+    format!(
+        r#"// {name} — ani_dub Rhai source plugin.
+// Entry functions receive/return maps matching the adp JSON schema.
+// Built-in Rhai SDK methods:
+//   http_get(url).html().select("video source").first().attr("src")
+//   request(url).header("Referer", ...).timeout(5000).send()
+// Raw helpers are also available: html_parse/select/text/attr,
+// js_eval/js_context_*, webview_request, cache_get/set, defaults_*, log.
+import "lib.rhai" as lib;
+
+fn get_home() {{
+    #{{ sections: lib::empty_sections() }}
+}}
+
+fn search(query) {{
+    #{{ query: query.text, items: [], has_more: false }}
+}}
+
+fn get_listings() {{
+    [ #{{ id: "latest", name: "Mới nhất", kind: "Default" }} ]
+}}
+
+fn get_filters() {{
+    []
+}}
+
+fn get_update_detail(media, update_details, update_episodes) {{
+    throw "unsupported: update_detail for " + media.id;
+}}
+
+fn resolve_stream(request) {{
+    let url = "https://example.com/watch/" + request.media.id;
+    let page = http_get(url).html();
+
+    // Prefer <video><source src=...>; fall back to <video src=...>.
+    let src = page.select("video source").first().attr("src");
+    if src == () {{
+        src = page.select("video").first().attr("src");
+    }}
+    if src == () {{
+        throw "video src not found";
+    }}
+
+    log("info", "resolved {id}: " + src);
+    #{{
+        episode_label: "" + (request.episode_index + 1),
+        group_label: "Server 1",
+        source: lib::stream_source(src),
+        alternatives: []
+    }}
+}}
+"#
+    )
+}
+
 pub fn build(path: Option<&Path>, debug: bool) -> CliResult<PathBuf> {
     let dir = resolve_plugin_dir(path)?;
     let manifest = manifest_for(&dir)?;
+    if manifest.format.is_rhai() {
+        return Err(format!(
+            "`{}` is a Rhai source plugin and cannot be compiled to WebAssembly; package it directly with `adp package --format {}`",
+            manifest.id,
+            manifest.format.as_str()
+        ));
+    }
     let crate_name = crate_name(&dir)?;
     let mut command = Command::new("cargo");
     command.args(["build", "--target", "wasm32-unknown-unknown"]);
@@ -255,6 +834,8 @@ pub fn build(path: Option<&Path>, debug: bool) -> CliResult<PathBuf> {
     let profile = if debug { "debug" } else { "release" };
     let wasm = find_wasm(&dir, &crate_name, profile)
         .ok_or_else(|| format!("no wasm artifact found for crate `{crate_name}`"))?;
+    let wasm_bytes = fs::read(&wasm).map_err(|e| format!("cannot read wasm: {e}"))?;
+    inspect_entry(&manifest, &wasm_bytes)?;
     println!("Built {}", wasm.display());
     Ok(wasm)
 }
@@ -263,27 +844,65 @@ pub struct PackageOptions {
     pub out: Option<PathBuf>,
     pub no_build: bool,
     pub wasm: Option<PathBuf>,
+    pub entry: Option<PathBuf>,
+    pub format: Option<String>,
     pub debug: bool,
 }
 
 pub fn package(path: Option<&Path>, options: PackageOptions) -> CliResult<PathBuf> {
     let dir = resolve_plugin_dir(path)?;
-    let manifest = manifest_for(&dir)?;
-    let wasm_path = match options.wasm {
-        Some(path) => absolute_from(&dir, &path),
-        None if options.no_build => {
-            let crate_name = crate_name(&dir)?;
-            let profile = if options.debug { "debug" } else { "release" };
-            find_wasm(&dir, &crate_name, profile).ok_or_else(|| {
-                format!(
-                    "no built wasm found for `{}`; run `adp build` first",
-                    manifest.id
-                )
-            })?
-        }
-        None => build(Some(&dir), options.debug)?,
+    let mut manifest = manifest_for(&dir)?;
+    let requested_format = match options.format.as_deref() {
+        Some(value) => Some(
+            PluginFormat::parse(value)
+                .ok_or_else(|| format!("unknown plugin format `{value}`"))?,
+        ),
+        None => None,
     };
-    let bytes = package_bytes(&dir, &manifest, &wasm_path)?;
+    let target_format = requested_format.unwrap_or(manifest.format);
+    manifest.format = target_format;
+    manifest.wasm = (target_format == PluginFormat::Wasm).then(|| api::WASM_ENTRY.into());
+    manifest.entry = (target_format != PluginFormat::Wasm)
+        .then(|| target_format.default_entry().to_string());
+    manifest.validate()?;
+    write_manifest(&dir, &manifest)?;
+
+    let input_path = match options.entry.or(options.wasm) {
+        Some(path) => Some(absolute_from(&dir, &path)),
+        None => None,
+    };
+    let entry_bytes = if target_format.is_rhai() {
+        let source_path = match input_path {
+            Some(path) => path,
+            None => {
+                let preferred = dir.join("main.rhai");
+                if preferred.is_file() {
+                    preferred
+                } else {
+                    dir.join(manifest.entry_path())
+                }
+            }
+        };
+        rhai_entry_from_source(&source_path, target_format)?
+    } else {
+        let wasm_path = match input_path {
+            Some(path) => path,
+            None if options.no_build => {
+                let crate_name = crate_name(&dir)?;
+                let profile = if options.debug { "debug" } else { "release" };
+                find_wasm(&dir, &crate_name, profile).ok_or_else(|| {
+                    format!(
+                        "no built wasm found for `{}`; run `adp build` first",
+                        manifest.id
+                    )
+                })?
+            }
+            None => build(Some(&dir), options.debug)?,
+        };
+        fs::read(&wasm_path).map_err(|e| format!("cannot read wasm: {e}"))?
+    };
+    verify_entry(&manifest, &entry_bytes, &manifest.id)?;
+    let bytes = package_bytes(&dir, &manifest, &entry_bytes)?;
     let out = options
         .out
         .map(|path| absolute_from(&dir, &path))
@@ -296,9 +915,121 @@ pub fn package(path: Option<&Path>, options: PackageOptions) -> CliResult<PathBu
     Ok(out)
 }
 
-fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> CliResult<Vec<u8>> {
+fn rhai_engine() -> rhai::Engine {
+    let mut engine = rhai::Engine::new();
+    engine.set_max_string_size(4 * 1024 * 1024);
+    engine.set_max_array_size(65_536);
+    engine.set_max_map_size(65_536);
+    engine
+}
+
+/// Compile a Rhai source file into the bytes stored in the package entry for
+/// `format`: raw UTF-8 text, a JSON AST envelope, or Grain bytecode.
+fn rhai_entry_from_source(source_path: &Path, format: PluginFormat) -> CliResult<Vec<u8>> {
+    let source = fs::read_to_string(source_path)
+        .map_err(|e| format!("cannot read Rhai source {}: {e}", source_path.display()))?;
+    let ast = rhai_engine()
+        .compile(&source)
+        .map_err(|e| format!("Rhai compile error: {e}"))?;
+    match format {
+        PluginFormat::RhaiText => Ok(source.into_bytes()),
+        PluginFormat::RhaiAst => {
+            let envelope = json!({
+                "kind": "rhai-ast",
+                "source": source,
+            });
+            serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())
+        }
+        PluginFormat::RhaiBytecode => {
+            let program = rhai::grain::Compiler::new().compile(&ast);
+            program
+                .write()
+                .map_err(|e| format!("cannot encode Rhai Grain bytecode: {e}"))
+        }
+        PluginFormat::Wasm => Err("wasm is not a Rhai entry format".into()),
+    }
+}
+
+fn validate_rhai_entry(format: PluginFormat, bytes: &[u8]) -> CliResult<()> {
+    match format {
+        PluginFormat::RhaiText => {
+            let source = std::str::from_utf8(bytes)
+                .map_err(|_| "Rhai entry is not valid UTF-8".to_string())?;
+            rhai_engine()
+                .compile(source)
+                .map(|_| ())
+                .map_err(|e| format!("Rhai compile error: {e}"))
+        }
+        PluginFormat::RhaiAst => {
+            let value: serde_json::Value = serde_json::from_slice(bytes)
+                .map_err(|e| format!("invalid Rhai AST envelope: {e}"))?;
+            let source = value
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Rhai AST envelope is missing `source`".to_string())?;
+            rhai_engine()
+                .compile(source)
+                .map(|_| ())
+                .map_err(|e| format!("Rhai compile error: {e}"))
+        }
+        PluginFormat::RhaiBytecode => {
+            rhai::grain::Program::read(bytes)
+                .map(|_| ())
+                .map_err(|e| format!("invalid Rhai Grain bytecode: {e}"))
+        }
+        PluginFormat::Wasm => Err("wasm is not a Rhai format".into()),
+    }
+}
+
+/// Collect sibling `.rhai` files so Rhai `import` statements resolve
+/// from the packaged archive.
+fn collect_rhai_modules(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, current: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = fs::read_dir(current) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                if name == "target" || name.starts_with('.') {
+                    continue;
+                }
+                walk(root, &path, out);
+                continue;
+            }
+            let is_rhai = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext == "rhai");
+            if !is_rhai {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let archive_name = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/");
+            if let Ok(bytes) = fs::read(&path) {
+                out.push((archive_name, bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn package_bytes(dir: &Path, manifest: &PluginManifest, entry_bytes: &[u8]) -> CliResult<Vec<u8>> {
     manifest.validate()?;
-    let wasm = fs::read(wasm_path).map_err(|e| format!("cannot read wasm: {e}"))?;
+    if manifest.format == PluginFormat::Wasm && !entry_bytes.starts_with(b"\0asm") {
+        return Err("entry is not a wasm module".into());
+    }
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
@@ -314,9 +1045,21 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> Cli
             )
             .map_err(|e| e.to_string())?;
         writer
-            .start_file(manifest.wasm_entry(), options)
+            .start_file(manifest.entry_path(), options)
             .map_err(|e| e.to_string())?;
-        writer.write_all(&wasm).map_err(|e| e.to_string())?;
+        writer.write_all(entry_bytes).map_err(|e| e.to_string())?;
+
+        if manifest.format.is_rhai() {
+            for (name, bytes) in collect_rhai_modules(dir) {
+                if name == manifest.entry_path() {
+                    continue;
+                }
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
+        }
 
         let icon_path = ensure_icon(dir, manifest)?;
         let icon = fs::read(&icon_path).map_err(|e| e.to_string())?;
@@ -330,15 +1073,18 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, wasm_path: &Path) -> Cli
 }
 
 pub fn verify(path: Option<&Path>) -> CliResult<()> {
-    let (manifest, wasm, label) = resolve_verify_target(path)?;
-    let info = inspect_wasm(&wasm)?;
-    println!("OK {label}");
-    println!("  id:          {}", manifest.id);
-    println!("  version:     {}", manifest.version);
-    println!("  abi:         v{}", manifest.abi_version);
-    println!("  wasm bytes:  {}", wasm.len());
-    println!("  imports:     {}", info.imports.len());
-    println!("  exports:     {}", info.exports.len());
+    let (manifest, entry, label) = resolve_verify_target(path)?;
+    verify_entry(&manifest, &entry, &label)
+}
+
+/// Validate an entry artifact without printing. Shared by `adp build`,
+/// `adp package` and `adp repo index` so invalid packages are never published.
+fn inspect_entry(manifest: &PluginManifest, entry: &[u8]) -> CliResult<Option<WasmInfo>> {
+    if manifest.format.is_rhai() {
+        validate_rhai_entry(manifest.format, entry)?;
+        return Ok(None);
+    }
+    let info = inspect_wasm(entry)?;
     for required in REQUIRED_EXPORTS {
         if !info.exports.iter().any(|name| name == required) {
             return Err(format!(
@@ -350,16 +1096,30 @@ pub fn verify(path: Option<&Path>) -> CliResult<()> {
         return Err("wasm module is missing exported `memory`".into());
     }
     for (module, name) in &info.imports {
-        if module != "adp"
-            || !matches!(
-                name.as_str(),
-                "http_request" | "log" | "now_ms" | "cache_get" | "cache_set"
-            )
-        {
+        if module != "adp" || !ALLOWED_IMPORTS.contains(&name.as_str()) {
             return Err(format!(
                 "wasm module imports disallowed symbol `{module}::{name}`"
             ));
         }
+    }
+    Ok(Some(info))
+}
+
+fn verify_entry(manifest: &PluginManifest, entry: &[u8], label: &str) -> CliResult<()> {
+    let info = inspect_entry(manifest, entry)?;
+    println!("OK {label}");
+    println!("  id:          {}", manifest.id);
+    println!("  version:     {}", manifest.version);
+    println!("  abi:         v{}", manifest.abi_version);
+    if let Some(info) = info {
+        println!("  format:      wasm");
+        println!("  wasm bytes:  {}", entry.len());
+        println!("  imports:     {}", info.imports.len());
+        println!("  exports:     {}", info.exports.len());
+    } else {
+        println!("  format:      {}", manifest.format.as_str());
+        println!("  entry:       {}", manifest.entry_path());
+        println!("  entry bytes: {}", entry.len());
     }
     Ok(())
 }
@@ -370,6 +1130,61 @@ const REQUIRED_EXPORTS: &[&str] = &[
     "adp_free",
     "adp_free_result",
     "adp_call",
+];
+
+const ALLOWED_IMPORTS: &[&str] = &[
+    "http_request",
+    "log",
+    "now_ms",
+    "utc_offset_ms",
+    "parse_date",
+    "cache_get",
+    "cache_set",
+    "defaults_get",
+    "defaults_set",
+    "defaults_delete",
+    "html_parse",
+    "html_parse_uri",
+    "html_select",
+    "html_len",
+    "html_node",
+    "html_text",
+    "html_untrimmed_text",
+    "html_own_text",
+    "html_data",
+    "html_attr",
+    "html_has_attr",
+    "html_outer_html",
+    "html_inner_html",
+    "html_tag_name",
+    "html_id",
+    "html_class_name",
+    "html_has_class",
+    "html_base_uri",
+    "html_body",
+    "html_first",
+    "html_last",
+    "html_next",
+    "html_previous",
+    "html_parent",
+    "html_children",
+    "html_set_text",
+    "html_set_html",
+    "html_append",
+    "html_prepend",
+    "html_remove",
+    "html_set_attr",
+    "html_remove_attr",
+    "html_add_class",
+    "html_remove_class",
+    "html_escape",
+    "html_unescape",
+    "js_eval",
+    "js_context_new",
+    "js_context_eval",
+    "js_context_set",
+    "js_context_close",
+    "webview_request",
 ];
 
 struct WasmInfo {
@@ -440,6 +1255,12 @@ fn resolve_verify_target(path: Option<&Path>) -> CliResult<(PluginManifest, Vec<
 
 fn verify_target_from_dir(dir: &Path) -> CliResult<(PluginManifest, Vec<u8>, String)> {
     let manifest = manifest_for(dir)?;
+    if manifest.format.is_rhai() {
+        let entry_path = dir.join(manifest.entry_path());
+        let bytes = fs::read(&entry_path)
+            .map_err(|e| format!("cannot read Rhai entry {}: {e}", entry_path.display()))?;
+        return Ok((manifest, bytes, entry_path.display().to_string()));
+    }
     let crate_name = crate_name(dir)?;
     let wasm_path = find_wasm(dir, &crate_name, "release")
         .or_else(|| find_wasm(dir, &crate_name, "debug"))
@@ -468,10 +1289,11 @@ fn read_package(path: &Path) -> CliResult<(PluginManifest, Vec<u8>)> {
         manifest.validate()?;
         manifest
     };
+    let entry_name = manifest.entry_path().to_string();
     let wasm = {
         let mut file = archive
-            .by_name(manifest.wasm_entry())
-            .map_err(|_| format!("archive is missing `{}`", manifest.wasm_entry()))?;
+            .by_name(&entry_name)
+            .map_err(|_| format!("archive is missing `{entry_name}`"))?;
         let mut data = Vec::new();
         file.read_to_end(&mut data).map_err(|e| e.to_string())?;
         data
@@ -487,6 +1309,7 @@ pub fn serve(dir: &Path, host: &str, port: u16) -> CliResult<()> {
     println!("Serving {} at http://{address}", dir.display());
     println!("  GET /            repository index (JSON)");
     println!("  GET /<name>.adp  package download");
+    println!("  POST /logs       receive plugin logs from the app");
     let base_url = format!("http://{address}");
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
@@ -502,13 +1325,75 @@ fn handle_request(
     dir: &Path,
     base_url: &str,
 ) -> std::io::Result<()> {
+    let mut data = Vec::new();
     let mut buffer = [0u8; 4096];
-    let read = stream.read(&mut buffer)?;
-    let request = String::from_utf8_lossy(&buffer[..read]);
-    let line = request.lines().next().unwrap_or_default();
+    let header_end = loop {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break None;
+        }
+        data.extend_from_slice(&buffer[..read]);
+        if let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+            break Some(position);
+        }
+        if data.len() > 64 * 1024 {
+            break None;
+        }
+    };
+    let Some(header_end) = header_end else {
+        return respond(stream, 400, "text/plain; charset=utf-8", b"bad request");
+    };
+    let headers = String::from_utf8_lossy(&data[..header_end]).to_string();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+        .min(16 * 1024 * 1024);
+    let body_start = header_end + 4;
+    while data.len() < body_start + content_length {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..read]);
+    }
+    let body = &data[body_start..data.len().min(body_start + content_length)];
+    let line = headers.lines().next().unwrap_or_default();
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or("/");
+    let path = target.split('?').next().unwrap_or("/");
+
+    if path == "/logs" {
+        if method == "OPTIONS" {
+            return respond(stream, 204, "text/plain; charset=utf-8", b"");
+        }
+        if method == "GET" {
+            return respond(
+                stream,
+                200,
+                "text/plain; charset=utf-8",
+                b"log endpoint ready; POST entries here\n",
+            );
+        }
+        if method != "POST" {
+            return respond(
+                stream,
+                405,
+                "text/plain; charset=utf-8",
+                b"method not allowed",
+            );
+        }
+        print_log_body(body);
+        return respond(stream, 200, "application/json; charset=utf-8", b"{\"ok\":true}");
+    }
+
     if method != "GET" && method != "HEAD" {
         return respond(
             stream,
@@ -517,7 +1402,6 @@ fn handle_request(
             b"method not allowed",
         );
     }
-    let path = target.split('?').next().unwrap_or("/");
     if path == "/" || path == "/index.json" {
         let body = repo_index_json(dir, base_url).unwrap_or_else(|e| e.to_string().into_bytes());
         return respond(stream, 200, "application/json; charset=utf-8", &body);
@@ -538,6 +1422,65 @@ fn handle_request(
     }
 }
 
+fn print_log_entry(value: &serde_json::Value) {
+    if let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) {
+        for entry in entries {
+            print_log_entry(entry);
+        }
+        return;
+    }
+    if let Some(entries) = value.as_array() {
+        for entry in entries {
+            print_log_entry(entry);
+        }
+        return;
+    }
+    let level = value
+        .get("level")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("info")
+        .to_ascii_uppercase();
+    let source = value
+        .get("source_id")
+        .or_else(|| value.get("sourceId"))
+        .or_else(|| value.get("source"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("plugin");
+    let message = value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    println!("[{level}] {source}: {message}");
+}
+
+fn print_log_body(body: &[u8]) {
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        print_log_entry(&value);
+        return;
+    }
+    let mut parsed_any = false;
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+            print_log_entry(&value);
+            parsed_any = true;
+        }
+    }
+    if !parsed_any {
+        for line in trimmed.lines() {
+            println!("{line}");
+        }
+    }
+}
+
 fn respond(
     stream: &mut std::net::TcpStream,
     status: u16,
@@ -546,12 +1489,14 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Error",
     };
     let header = format!(
-        "HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;
@@ -587,8 +1532,8 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
         let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        match read_package(&path).and_then(|(manifest, wasm)| {
-            inspect_wasm(&wasm)?;
+        match read_package(&path).and_then(|(manifest, entry)| {
+            inspect_entry(&manifest, &entry)?;
             Ok(manifest)
         }) {
             Ok(manifest) => {
@@ -707,6 +1652,12 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
         })
         .filter(|values| !values.is_empty())
         .unwrap_or_else(|| vec!["vi".to_string()]);
+    let format = match adp_text("format") {
+        Some(value) => PluginFormat::parse(&value)
+            .ok_or_else(|| format!("unknown package format `{value}` in Cargo.toml"))?,
+        None => PluginFormat::Wasm,
+    };
+    let entry = adp_text("entry");
     Ok(PluginManifest {
         schema_version: api::PACKAGE_SCHEMA_VERSION,
         id,
@@ -719,7 +1670,10 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
         abi_version: api::ABI_VERSION,
         author,
         license,
-        wasm: Some("plugin.wasm".into()),
+        wasm: (format == PluginFormat::Wasm).then(|| api::WASM_ENTRY.into()),
+        format,
+        entry: (format != PluginFormat::Wasm)
+            .then(|| entry.unwrap_or_else(|| format.default_entry().to_string())),
     })
 }
 
@@ -997,6 +1951,8 @@ nsfw = false
                 out: Some(PathBuf::from("demo.adp")),
                 no_build: true,
                 wasm: Some(PathBuf::from("plugin.wasm")),
+                entry: None,
+                format: None,
                 debug: false,
             },
         )
@@ -1017,6 +1973,7 @@ nsfw = false
             homepage: "https://example.test".into(),
             sdk_path: Some(sdk.clone()),
             force,
+            format: PluginFormat::Wasm,
         };
         init(options(false)).unwrap();
         assert!(dir.join("manifest.json").is_file());
@@ -1029,6 +1986,7 @@ nsfw = false
         assert!(config.contains("getrandom_backend=\"custom\""));
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("sdk"));
+        assert!(!cargo.contains("format ="));
         let source = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(source.contains("register_source!"));
         let manifest: PluginManifest =
@@ -1056,6 +2014,7 @@ nsfw = false
             homepage: "https://example.test".into(),
             sdk_path: None,
             force: false,
+            format: PluginFormat::Wasm,
         })
         .unwrap();
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
@@ -1079,7 +2038,7 @@ nsfw = false
             .map(|index| archive.by_index(index).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
-        assert_eq!(names, vec!["icon.png", "manifest.json", "plugin.wasm"]);
+        assert_eq!(names, vec!["icon.png", "main.wasm", "manifest.json"]);
 
         let index = temp.path().join("index.json");
         repo_index(temp.path(), Some(&index), "https://repo.test/plugins").unwrap();
@@ -1121,11 +2080,12 @@ languages = ["vi"]
                 out: Some(PathBuf::from("bad.adp")),
                 no_build: true,
                 wasm: Some(wasm_path),
+                entry: None,
+                format: None,
                 debug: false,
             },
         )
-        .unwrap();
-        let error = verify(Some(&error)).unwrap_err();
+        .unwrap_err();
         assert!(error.contains("missing required export"));
 
         let disallowed = wat::parse_str(
@@ -1141,17 +2101,195 @@ languages = ["vi"]
         )
         .unwrap();
         fs::write(temp.path().join("disallowed.wasm"), disallowed).unwrap();
-        let adp = package(
+        let error = package(
             Some(temp.path()),
             PackageOptions {
                 out: Some(PathBuf::from("disallowed.adp")),
                 no_build: true,
                 wasm: Some(PathBuf::from("disallowed.wasm")),
+                entry: None,
+                format: None,
+                debug: false,
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("env::danger"));
+    }
+
+    fn rhai_fixture(label: &str, format: &str) -> (TempDir, PathBuf) {
+        let temp = TempDir::new(label);
+        let dir = temp.path();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                r#"[package]
+name = "rhai-demo"
+version = "0.3.0"
+edition = "2021"
+description = "fixture rhai source"
+homepage = "https://example.test"
+
+[package.metadata.adp]
+id = "rhai-demo"
+name = "Rhai Demo"
+languages = ["vi"]
+format = {format:?}
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("main.rhai"),
+            r#"import "lib.rhai" as lib;
+fn get_home() { #{ sections: lib::empty_sections() } }
+fn search(query) { #{ query: query.text, items: [], has_more: false } }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("lib.rhai"),
+            "fn empty_sections() { [] }\n",
+        )
+        .unwrap();
+        fs::write(dir.join("icon.png"), b"png").unwrap();
+        let adp = package(
+            Some(dir),
+            PackageOptions {
+                out: Some(PathBuf::from("rhai-demo.adp")),
+                no_build: true,
+                wasm: None,
+                entry: None,
+                format: None,
                 debug: false,
             },
         )
         .unwrap();
-        let error = verify(Some(&adp)).unwrap_err();
-        assert!(error.contains("env::danger"));
+        (temp, adp)
+    }
+
+    #[test]
+    fn packages_and_verifies_all_rhai_formats() {
+        for (label, format, entry) in [
+            ("rhai-text", "rhai-text", "main.rhai"),
+            ("rhai-ast", "rhai-ast", "main.ast"),
+            ("rhai-bytecode", "rhai-bytecode", "main.grain"),
+        ] {
+            let (_temp, adp) = rhai_fixture(label, format);
+            verify(Some(&adp)).unwrap();
+            let archive = zip::ZipArchive::new(fs::File::open(&adp).unwrap()).unwrap();
+            let names: Vec<_> = archive
+                .file_names()
+                .filter_map(Result::ok)
+                .map(|name| name.to_string())
+                .collect();
+            assert!(names.iter().any(|name| name == entry), "{names:?}");
+            if format == "rhai-text" {
+                assert!(
+                    names.iter().any(|name| name == "lib.rhai"),
+                    "module missing: {names:?}"
+                );
+            }
+            let mut archive = archive;
+            let mut manifest_file = archive.by_name("manifest.json").unwrap();
+            let mut manifest_text = String::new();
+            manifest_file.read_to_string(&mut manifest_text).unwrap();
+            let manifest: PluginManifest = serde_json::from_str(&manifest_text).unwrap();
+            assert_eq!(manifest.format.as_str(), format);
+            assert_eq!(manifest.entry_path(), entry);
+        }
+    }
+
+    #[test]
+    fn package_can_convert_rhai_source_between_formats() {
+        let temp = TempDir::new("rhai-convert");
+        let dir = temp.path();
+        fs::write(
+            dir.join("Cargo.toml"),
+            r#"[package]
+name = "rhai-demo"
+version = "0.3.0"
+edition = "2021"
+description = "fixture rhai source"
+homepage = "https://example.test"
+
+[package.metadata.adp]
+id = "rhai-demo"
+name = "Rhai Demo"
+languages = ["vi"]
+format = "rhai-text"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("main.rhai"),
+            "fn get_home() { #{ sections: [] } }\n",
+        )
+        .unwrap();
+        fs::write(dir.join("icon.png"), b"png").unwrap();
+        let adp = package(
+            Some(dir),
+            PackageOptions {
+                out: Some(PathBuf::from("converted.adp")),
+                no_build: true,
+                wasm: None,
+                entry: Some(PathBuf::from("main.rhai")),
+                format: Some("rhai-bytecode".into()),
+                debug: false,
+            },
+        )
+        .unwrap();
+        verify(Some(&adp)).unwrap();
+    }
+
+    #[test]
+    fn prints_structured_and_plain_log_posts() {
+        let payload = serde_json::json!({
+            "level": "warn",
+            "source_id": "demo",
+            "message": "slow page"
+        });
+        print_log_body(payload.to_string().as_bytes());
+        print_log_body(b"plain line\n");
+    }
+    #[test]
+    fn repo_init_add_and_build_package_each_plugin() {
+        let temp = TempDir::new("repo-build");
+        let repo = temp.path();
+        repo_init_repository(Some(repo), false).unwrap();
+        assert!(repo.join("sources").is_dir());
+        assert!(repo.join("public").is_dir());
+        repo_add(RepoAddOptions {
+            id: "repo-demo".into(),
+            name: Some("Repo Demo".into()),
+            languages: vec!["vi".into()],
+            homepage: "https://example.test".into(),
+            sdk_path: None,
+            force: false,
+            format: PluginFormat::RhaiText,
+            repo: Some(repo.to_path_buf()),
+        })
+        .unwrap();
+        let dir = repo.join("sources/repo-demo");
+        assert!(dir.join("main.rhai").is_file());
+        assert!(dir.join("lib.rhai").is_file());
+        assert!(!dir.join("src/lib.rs").exists());
+        assert!(repo.join("README.md").is_file());
+        assert!(repo.join("AGENTS.md").is_file());
+        repo_check(Some(repo)).unwrap();
+        let workflow = fs::read_to_string(repo.join(".github/workflows/build.yml")).unwrap();
+        assert!(workflow.contains("publish_branch: gh-pages"));
+        assert!(workflow.contains("adp repo build"));
+        assert!(workflow.contains("adp repo check"));
+        assert!(workflow.contains("cargo fmt -- --check"));
+        assert!(workflow.contains("cargo clippy"));
+        assert!(workflow.contains("cargo test"));
+        let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(!cargo.contains("path ="));
+        assert!(cargo.contains("format = \"text\""));
+        repo_build(Some(repo), None, "https://repo.test/plugins", false).unwrap();
+        assert!(repo.join("public/repo-demo.adp").is_file());
+        let index = fs::read_to_string(repo.join("public/index.json")).unwrap();
+        assert!(index.contains("repo-demo.adp"));
+        assert!(index.contains("https://repo.test/plugins/repo-demo.adp"));
     }
 }

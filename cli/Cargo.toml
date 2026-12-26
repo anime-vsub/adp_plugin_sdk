@@ -19,6 +19,7 @@ wasmparser = { workspace = true }
 toml = { workspace = true }
 reqwest = { workspace = true }
 image = { workspace = true }
+rhai = { workspace = true }
 
 [dev-dependencies]
 wat = { workspace = true }

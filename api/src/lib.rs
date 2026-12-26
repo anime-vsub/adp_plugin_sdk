@@ -11,13 +11,15 @@ pub mod http;
 pub mod manifest;
 pub mod plugin;
 pub mod protocol;
+pub mod webview;
 
 pub use dto::*;
 pub use error::{PluginError, Result};
 pub use http::{HttpMethod, HttpRequest, HttpResponse, HttpTransport};
 pub use manifest::{
-    PluginManifest, ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY, PACKAGE_SCHEMA_VERSION,
-    WASM_ENTRY,
+    PluginFormat, PluginManifest, ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY,
+    PACKAGE_SCHEMA_VERSION, RHAI_AST_ENTRY, RHAI_BYTECODE_ENTRY, RHAI_TEXT_ENTRY, WASM_ENTRY,
 };
 pub use plugin::SourcePlugin;
-pub use protocol::{CallRequest, CallResponse, WireError};
+pub use protocol::{BinaryResponse, CallRequest, CallResponse, PluginCall, WireError};
+pub use webview::{WebViewCookie, WebViewRequest, WebViewResponse};

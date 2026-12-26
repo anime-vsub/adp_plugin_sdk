@@ -18,9 +18,7 @@ api = { path = "api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-dom_query = "0.30"
-boa_engine = { version = "0.22", default-features = false }
-getrandom = "0.4"
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 clap = { version = "4", features = ["derive"] }
 wasmparser = "0.264"
@@ -28,6 +26,7 @@ wat = "=1.264.0"
 toml = "1.2"
 reqwest = { version = "0.13", features = ["blocking"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+rhai = { version = "1.27", features = ["sync", "serde", "grain"] }
 
 [profile.release]
 trim-paths = "object"

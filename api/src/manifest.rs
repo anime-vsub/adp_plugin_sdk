@@ -11,8 +11,64 @@ use crate::SourceMeta;
 pub const PACKAGE_SCHEMA_VERSION: u32 = 1;
 pub const ABI_VERSION: u32 = 1;
 pub const MANIFEST_ENTRY: &str = "manifest.json";
-pub const WASM_ENTRY: &str = "plugin.wasm";
+pub const WASM_ENTRY: &str = "main.wasm";
+pub const RHAI_TEXT_ENTRY: &str = "main.rhai";
+pub const RHAI_AST_ENTRY: &str = "main.ast";
+pub const RHAI_BYTECODE_ENTRY: &str = "main.grain";
 pub const DEFAULT_ICON_ENTRY: &str = "icon.png";
+
+/// Runtime representation of a plugin entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginFormat {
+    /// WebAssembly module implementing the `adp` ABI.
+    #[default]
+    Wasm,
+    /// Rhai source text.
+    RhaiText,
+    /// Serialized Rhai AST (JSON bytes).
+    RhaiAst,
+    /// Rhai Grain bytecode artifact.
+    RhaiBytecode,
+}
+
+impl PluginFormat {
+    /// Stable manifest value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wasm => "wasm",
+            Self::RhaiText => "rhai-text",
+            Self::RhaiAst => "rhai-ast",
+            Self::RhaiBytecode => "rhai-bytecode",
+        }
+    }
+
+    /// Default archive path for this format.
+    pub fn default_entry(self) -> &'static str {
+        match self {
+            Self::Wasm => WASM_ENTRY,
+            Self::RhaiText => RHAI_TEXT_ENTRY,
+            Self::RhaiAst => RHAI_AST_ENTRY,
+            Self::RhaiBytecode => RHAI_BYTECODE_ENTRY,
+        }
+    }
+
+    /// True when the plugin executes a Rhai script instead of wasm.
+    pub fn is_rhai(self) -> bool {
+        !matches!(self, Self::Wasm)
+    }
+
+    /// Parse a CLI/manifest format name.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "wasm" => Some(Self::Wasm),
+            "rhai" | "rhai-text" | "text" => Some(Self::RhaiText),
+            "rhai-ast" | "ast" => Some(Self::RhaiAst),
+            "rhai-bytecode" | "bytecode" | "grain" | "rhai-grain" => Some(Self::RhaiBytecode),
+            _ => None,
+        }
+    }
+}
 
 fn default_schema_version() -> u32 {
     PACKAGE_SCHEMA_VERSION
@@ -47,15 +103,39 @@ pub struct PluginManifest {
     pub author: Option<String>,
     #[serde(default)]
     pub license: Option<String>,
-    /// Optional path to the entry wasm; defaults to `plugin.wasm`.
+    /// Legacy wasm entry path; kept for manifests written before `format`.
     #[serde(default)]
     pub wasm: Option<String>,
+    /// Runtime/entry format. Defaults to wasm for older packages.
+    #[serde(default)]
+    pub format: PluginFormat,
+    /// Optional archive entry path overriding the format default.
+    #[serde(default)]
+    pub entry: Option<String>,
 }
 
 impl PluginManifest {
     /// Entry path of the wasm binary inside the archive.
     pub fn wasm_entry(&self) -> &str {
-        self.wasm.as_deref().unwrap_or(WASM_ENTRY)
+        if self.format == PluginFormat::Wasm {
+            self.entry
+                .as_deref()
+                .or(self.wasm.as_deref())
+                .unwrap_or(WASM_ENTRY)
+        } else {
+            WASM_ENTRY
+        }
+    }
+
+    /// Entry path of the selected runtime format inside the archive.
+    pub fn entry_path(&self) -> &str {
+        if self.format == PluginFormat::Wasm {
+            return self.wasm_entry();
+        }
+        self.entry
+            .as_deref()
+            .filter(|entry| !entry.trim().is_empty())
+            .unwrap_or_else(|| self.format.default_entry())
     }
 
     /// Validate names/versions and the ABI/schema envelope.
@@ -89,6 +169,14 @@ impl PluginManifest {
         }
         if self.version.trim().is_empty() {
             return Err("manifest version must not be empty".to_string());
+        }
+        let entry = self.entry_path();
+        if entry.trim().is_empty()
+            || entry.starts_with('/')
+            || entry.contains('\\')
+            || entry.split('/').any(|part| part == ".." || part.is_empty())
+        {
+            return Err(format!("manifest entry `{entry}` is not a safe archive path"));
         }
         Ok(())
     }
