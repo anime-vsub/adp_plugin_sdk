@@ -2,10 +2,11 @@
 
 Authoring SDK and CLI for **ani_dub** media source plugins.
 
-A plugin is either a Rust crate compiled to WebAssembly or a Rhai script
-(raw text, validated AST envelope, or Grain bytecode) packed into a `.adp`
+A plugin is either a Rust crate compiled to WebAssembly, a Rhai script
+(raw text, validated AST envelope, or Grain bytecode), or a Luau script
+(`main.luau` plus optional sibling `.luau` modules) packed into a `.adp`
 archive. The ani_dub app loads packages from its sources folder through the
-`plugin_runtime` host and calls them over a compact `postcard` binary contract — no native
+`plugin_runtime` host and calls them over a compact MessagePack binary contract — no native
 code, no direct filesystem/network access except through host capabilities.
 
 This repository contains three crates:
@@ -14,7 +15,7 @@ This repository contains three crates:
 | --- | --- | --- |
 | `api` | lib (host-agnostic) | `SourcePlugin` trait, DTOs, HTTP types, manifest and protocol envelopes. Shared with the app. |
 | `sdk` | lib (guest) | `register_plugin!` / `register_source!`, logging, HTTP/cache and host-backed HTML/JavaScript bindings. The wasm module stays tiny: the host runs the HTML parser, DOM selectors and JavaScript engine. |
-| `cli` | bin `adp` | `init`, `check`, `build`, `package`, `verify`, `serve`, `repo init/add/list/check/build/index`; supports Rust wasm and all Rhai forms. |
+| `cli` | bin `adp` | `init`, `check`, `build`, `package`, `verify`, `serve`, `repo init/add/list/check/build/index`; supports Rust wasm and all Rhai/Luau forms. |
 
 Minimum Rust: **1.101**. Plugin guests always build for `wasm32-unknown-unknown`:
 
@@ -74,6 +75,19 @@ adp package --format rhai-ast       # compile to main.ast envelope
 adp package --format rhai-bytecode  # compile to main.grain bytecode
 adp verify my-rhai-source.adp
 ```
+
+Luau sources are scaffolded and packaged the same way:
+
+```bash
+adp init my-luau-source --format luau
+cd my-luau-source
+adp package                          # main.luau -> luau package
+adp verify my-luau-source.adp
+```
+
+Luau scripts use colon method syntax (`page:select("video source"):first():attr("src")`,
+`request(url):header("Referer", referer):timeout(5000):send()`). Editor and
+`luau-analyze` type definitions live in `luau/adp.d.luau`.
 
 Generated crates track the published repository:
 
@@ -618,7 +632,7 @@ The guest exports:
 | `adp_alloc` | `(i32) -> i32` | Allocate a request/response buffer |
 | `adp_free` | `(i32, i32)` | Free a buffer with its capacity |
 | `adp_free_result` | `(i32)` | Free the buffer returned by `adp_call` |
-| `adp_call` | `(i32, i32) -> i32` | `(ptr, len)` of the `postcard`-encoded `PluginCall`, returns the result pointer |
+| `adp_call` | `(i32, i32) -> i32` | `(ptr, len)` of the MessagePack-encoded `PluginCall`, returns the result pointer |
 
 The host imports, all under the `adp` module: `http_request`, `log`, `now_ms`,
 `utc_offset_ms`, `parse_date`, `cache_get`, `cache_set`, `defaults_get`,
@@ -636,8 +650,8 @@ envelope into a caller-provided guest buffer and returns the byte count, or
 `-(required_capacity)` when the buffer is too small. Reserved negative sentinels
 report an unavailable capability.
 
-`adp_call` receives a `postcard`-encoded `PluginCall` enum and returns a pointer
-to `[len: i32 LE][cap: i32 LE]` followed by a `postcard`-encoded
+`adp_call` receives a MessagePack-encoded `PluginCall` enum and returns a pointer
+to `[len: i32 LE][cap: i32 LE]` followed by a MessagePack-encoded
 `BinaryResponse` (`ok`, `data: Option<Vec<u8>>`, `error`). Operation payloads and
 results are encoded once directly from their DTOs, avoiding JSON strings and
 intermediate `serde_json::Value` trees inside the guest; legacy JSON replies are

@@ -15,6 +15,7 @@ pub const WASM_ENTRY: &str = "main.wasm";
 pub const RHAI_TEXT_ENTRY: &str = "main.rhai";
 pub const RHAI_AST_ENTRY: &str = "main.ast";
 pub const RHAI_BYTECODE_ENTRY: &str = "main.grain";
+pub const LUAU_ENTRY: &str = "main.luau";
 pub const DEFAULT_ICON_ENTRY: &str = "icon.png";
 
 /// Runtime representation of a plugin entry.
@@ -30,6 +31,8 @@ pub enum PluginFormat {
     RhaiAst,
     /// Rhai Grain bytecode artifact.
     RhaiBytecode,
+    /// Luau source text.
+    Luau,
 }
 
 impl PluginFormat {
@@ -40,6 +43,7 @@ impl PluginFormat {
             Self::RhaiText => "rhai-text",
             Self::RhaiAst => "rhai-ast",
             Self::RhaiBytecode => "rhai-bytecode",
+            Self::Luau => "luau",
         }
     }
 
@@ -50,12 +54,26 @@ impl PluginFormat {
             Self::RhaiText => RHAI_TEXT_ENTRY,
             Self::RhaiAst => RHAI_AST_ENTRY,
             Self::RhaiBytecode => RHAI_BYTECODE_ENTRY,
+            Self::Luau => LUAU_ENTRY,
         }
     }
 
     /// True when the plugin executes a Rhai script instead of wasm.
     pub fn is_rhai(self) -> bool {
-        !matches!(self, Self::Wasm)
+        matches!(
+            self,
+            Self::RhaiText | Self::RhaiAst | Self::RhaiBytecode
+        )
+    }
+
+    /// True when the plugin executes a Luau script instead of wasm.
+    pub fn is_luau(self) -> bool {
+        matches!(self, Self::Luau)
+    }
+
+    /// True for every interpreted script format (Rhai or Luau).
+    pub fn is_script(self) -> bool {
+        self.is_rhai() || self.is_luau()
     }
 
     /// Parse a CLI/manifest format name.
@@ -65,6 +83,7 @@ impl PluginFormat {
             "rhai" | "rhai-text" | "text" => Some(Self::RhaiText),
             "rhai-ast" | "ast" => Some(Self::RhaiAst),
             "rhai-bytecode" | "bytecode" | "grain" | "rhai-grain" => Some(Self::RhaiBytecode),
+            "luau" | "luau-text" => Some(Self::Luau),
             _ => None,
         }
     }

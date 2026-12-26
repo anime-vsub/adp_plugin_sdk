@@ -1,7 +1,7 @@
 //! Host <-> guest wire protocol shared by the wasm runtime and guest SDK.
 //!
-//! Requests and results are JSON because both sides already depend on `serde`
-//! and the format makes CLI verification/debugging straightforward.
+//! Legacy JSON envelopes remain for compatibility with CLI inspection tools;
+//! the wasm ABI uses typed MessagePack framing for the DTOs.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,7 +126,7 @@ impl WireError {
 }
 
 
-/// Binary (postcard) call envelope used by the wasm ABI and SDK.
+/// Binary (MessagePack) call envelope used by the wasm ABI and SDK.
 ///
 /// Compared with the legacy JSON envelope this carries typed DTOs directly and
 /// keeps only the encoded result payload as bytes, avoiding intermediate
@@ -172,7 +172,7 @@ pub struct BinaryResponse {
 
 impl BinaryResponse {
     pub fn ok<T: Serialize>(value: T) -> std::result::Result<Self, PluginError> {
-        let data = postcard::to_allocvec(&value)
+        let data = rmp_serde::to_vec(&value)
             .map_err(|e| PluginError::Internal(format!("failed to encode response: {e}")))?;
         Ok(Self {
             ok: true,

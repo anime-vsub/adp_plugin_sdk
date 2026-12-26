@@ -116,6 +116,7 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         PluginFormat::RhaiText => "text",
         PluginFormat::RhaiAst => "ast",
         PluginFormat::RhaiBytecode => "bytecode",
+        PluginFormat::Luau => "luau",
     };
     let format_line = match options.format {
         PluginFormat::Wasm => String::new(),
@@ -184,6 +185,29 @@ strip = true
         write_file(
             &dir.join("src/lib.rs"),
             starter_source(&id, &name),
+            options.force,
+        )?;
+    } else if options.format.is_luau() {
+        write_file(
+            &dir.join(".gitignore"),
+            "/manifest.json\n/target/\n*.wasm\n*.adp\n",
+            false,
+        )
+        .or_else(|error| {
+            if error.contains("already exists") {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
+        write_file(
+            &dir.join("lib.luau"),
+            starter_luau_lib(),
+            options.force,
+        )?;
+        write_file(
+            &dir.join("main.luau"),
+            starter_luau_source(&id, &name),
             options.force,
         )?;
     } else {
@@ -567,6 +591,28 @@ pub fn check(path: Option<&Path>) -> CliResult<()> {
         return Ok(());
     }
 
+    if manifest.format.is_luau() {
+        let main_source = dir.join("main.luau");
+        let main_source = if main_source.is_file() {
+            main_source
+        } else {
+            dir.join(manifest.entry_path())
+        };
+        if !main_source.is_file() {
+            return Err(format!(
+                "Luau entry source `{}` is missing",
+                main_source.display()
+            ));
+        }
+        let bytes = fs::read(&main_source).map_err(|e| e.to_string())?;
+        std::str::from_utf8(&bytes)
+            .map_err(|_| format!("Luau source `{}` is not valid UTF-8", main_source.display()))?;
+        println!("OK {} (Luau source check)", manifest.id);
+        println!("  format:      {}", manifest.format.as_str());
+        println!("  source:      {}", main_source.display());
+        return Ok(());
+    }
+
     let mut command = Command::new("cargo");
     command.args(["check", "--target", "wasm32-unknown-unknown"]);
     command.current_dir(&dir);
@@ -799,14 +845,106 @@ fn resolve_stream(request) {{
     )
 }
 
+fn starter_luau_lib() -> String {
+    r#"-- Shared helpers for this Luau source.
+-- Imported from main.luau via `local lib = require("lib")`.
+
+local lib = {}
+
+function lib.empty_sections()
+    return {}
+end
+
+-- Minimal StreamSource table for the resolve_stream entry.
+function lib.stream_source(url)
+    return {
+        kind = "Hls",
+        url = url,
+        name = "Luau Player",
+        quality = nil,
+        language = "vi",
+        video_id = nil,
+        referer = nil,
+        user_agent = nil,
+        headers = {},
+        is_content = false,
+        subtitles = nil,
+        intro = nil,
+        outro = nil,
+        dub = nil,
+        dub_fallback_url = nil,
+        hint = { speed_segments = {}, default_speed = 1.0 },
+    }
+end
+
+return lib
+"#
+    .to_string()
+}
+
+fn starter_luau_source(_id: &str, name: &str) -> String {
+    format!(
+        r#"-- {name} — ani_dub Luau source plugin.
+-- Entry functions receive/return tables matching the adp schema.
+-- Built-in Luau SDK methods:
+--   http_get(url):html():select("video source"):first():attr("src")
+--   request(url):header("Referer", ...):timeout(5000):send()
+-- Raw helpers are also available: parse_html/select/text/attr,
+-- js_eval/js_context_*, webview_request, cache_get/set, defaults_*, log.
+local lib = require("lib")
+
+function get_home()
+    return {{ sections = lib.empty_sections() }}
+end
+
+function search(query)
+    return {{ query = query.text, items = {{}}, has_more = false }}
+end
+
+function get_listings()
+    return {{ {{ id = "latest", name = "Mới nhất", kind = "Default" }} }}
+end
+
+function get_filters()
+    return {{}}
+end
+
+function get_update_detail(media, update_details, update_episodes)
+    error("unsupported: update_detail for " .. media.id)
+end
+
+function resolve_stream(request)
+    local url = "https://example.com/watch/" .. request.media.id
+    local page = http_get(url):html()
+
+    -- Prefer <video><source src=...>; fall back to <video src=...>.
+    local src = page:select("video source"):first():attr("src")
+    if src == nil or src == "" then
+        src = page:select("video"):first():attr("src")
+    end
+    if src == nil or src == "" then
+        error("video src not found")
+    end
+
+    log("info", "resolved {{id}}: " .. src)
+    return {{
+        episode_label = tostring(request.episode_index + 1),
+        group_label = "Server 1",
+        source = lib.stream_source(src),
+        alternatives = {{}},
+    }}
+end
+"#
+    )
+}
+
 pub fn build(path: Option<&Path>, debug: bool) -> CliResult<PathBuf> {
     let dir = resolve_plugin_dir(path)?;
     let manifest = manifest_for(&dir)?;
-    if manifest.format.is_rhai() {
+    if manifest.format.is_script() {
         return Err(format!(
-            "`{}` is a Rhai source plugin and cannot be compiled to WebAssembly; package it directly with `adp package --format {}`",
+            "`{}` is a script plugin and cannot be compiled to WebAssembly; package it directly with `adp package`",
             manifest.id,
-            manifest.format.as_str()
         ));
     }
     let crate_name = crate_name(&dir)?;
@@ -884,6 +1022,23 @@ pub fn package(path: Option<&Path>, options: PackageOptions) -> CliResult<PathBu
             }
         };
         rhai_entry_from_source(&source_path, target_format)?
+    } else if target_format.is_luau() {
+        let source_path = match input_path {
+            Some(path) => path,
+            None => {
+                let preferred = dir.join("main.luau");
+                if preferred.is_file() {
+                    preferred
+                } else {
+                    dir.join(manifest.entry_path())
+                }
+            }
+        };
+        let bytes = fs::read(&source_path)
+            .map_err(|e| format!("cannot read Luau source {}: {e}", source_path.display()))?;
+        std::str::from_utf8(&bytes)
+            .map_err(|_| format!("Luau source {} is not valid UTF-8", source_path.display()))?;
+        bytes
     } else {
         let wasm_path = match input_path {
             Some(path) => path,
@@ -947,6 +1102,7 @@ fn rhai_entry_from_source(source_path: &Path, format: PluginFormat) -> CliResult
                 .map_err(|e| format!("cannot encode Rhai Grain bytecode: {e}"))
         }
         PluginFormat::Wasm => Err("wasm is not a Rhai entry format".into()),
+        PluginFormat::Luau => Err("luau is not a Rhai entry format".into()),
     }
 }
 
@@ -978,13 +1134,23 @@ fn validate_rhai_entry(format: PluginFormat, bytes: &[u8]) -> CliResult<()> {
                 .map_err(|e| format!("invalid Rhai Grain bytecode: {e}"))
         }
         PluginFormat::Wasm => Err("wasm is not a Rhai format".into()),
+        PluginFormat::Luau => Err("luau is not a Rhai format".into()),
     }
 }
 
 /// Collect sibling `.rhai` files so Rhai `import` statements resolve
 /// from the packaged archive.
 fn collect_rhai_modules(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    fn walk(root: &Path, current: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    collect_script_modules(dir, "rhai")
+}
+
+fn collect_script_modules(dir: &Path, extension: &str) -> Vec<(String, Vec<u8>)> {
+    fn walk(
+        root: &Path,
+        current: &Path,
+        extension: &str,
+        out: &mut Vec<(String, Vec<u8>)>,
+    ) {
         let Ok(entries) = fs::read_dir(current) else {
             return;
         };
@@ -996,14 +1162,14 @@ fn collect_rhai_modules(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 if name == "target" || name.starts_with('.') {
                     continue;
                 }
-                walk(root, &path, out);
+                walk(root, &path, extension, out);
                 continue;
             }
-            let is_rhai = path
+            let matches = path
                 .extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext == "rhai");
-            if !is_rhai {
+                .is_some_and(|ext| ext == extension);
+            if !matches {
                 continue;
             }
             let Ok(relative) = path.strip_prefix(root) else {
@@ -1020,7 +1186,7 @@ fn collect_rhai_modules(dir: &Path) -> Vec<(String, Vec<u8>)> {
         }
     }
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
+    walk(dir, dir, extension, &mut out);
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
@@ -1050,7 +1216,17 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, entry_bytes: &[u8]) -> C
         writer.write_all(entry_bytes).map_err(|e| e.to_string())?;
 
         if manifest.format.is_rhai() {
-            for (name, bytes) in collect_rhai_modules(dir) {
+            for (name, bytes) in collect_script_modules(dir, "rhai") {
+                if name == manifest.entry_path() {
+                    continue;
+                }
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
+        } else if manifest.format.is_luau() {
+            for (name, bytes) in collect_script_modules(dir, "luau") {
                 if name == manifest.entry_path() {
                     continue;
                 }
@@ -1082,6 +1258,11 @@ pub fn verify(path: Option<&Path>) -> CliResult<()> {
 fn inspect_entry(manifest: &PluginManifest, entry: &[u8]) -> CliResult<Option<WasmInfo>> {
     if manifest.format.is_rhai() {
         validate_rhai_entry(manifest.format, entry)?;
+        return Ok(None);
+    }
+    if manifest.format.is_luau() {
+        std::str::from_utf8(entry)
+            .map_err(|_| "Luau entry is not valid UTF-8".to_string())?;
         return Ok(None);
     }
     let info = inspect_wasm(entry)?;
@@ -1255,10 +1436,10 @@ fn resolve_verify_target(path: Option<&Path>) -> CliResult<(PluginManifest, Vec<
 
 fn verify_target_from_dir(dir: &Path) -> CliResult<(PluginManifest, Vec<u8>, String)> {
     let manifest = manifest_for(dir)?;
-    if manifest.format.is_rhai() {
+    if manifest.format.is_script() {
         let entry_path = dir.join(manifest.entry_path());
         let bytes = fs::read(&entry_path)
-            .map_err(|e| format!("cannot read Rhai entry {}: {e}", entry_path.display()))?;
+            .map_err(|e| format!("cannot read script entry {}: {e}", entry_path.display()))?;
         return Ok((manifest, bytes, entry_path.display().to_string()));
     }
     let crate_name = crate_name(dir)?;
