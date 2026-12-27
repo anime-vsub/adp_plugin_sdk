@@ -21,5 +21,5 @@ pub use manifest::{
     PACKAGE_SCHEMA_VERSION, RHAI_AST_ENTRY, RHAI_BYTECODE_ENTRY, RHAI_TEXT_ENTRY, WASM_ENTRY,
 };
 pub use plugin::SourcePlugin;
-pub use protocol::{BinaryResponse, CallRequest, CallResponse, PluginCall, WireError};
+pub use protocol::{BinaryResponse, HostReply, PluginCall, WireError};
 pub use webview::{WebViewCookie, WebViewRequest, WebViewResponse};

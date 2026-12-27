@@ -54,11 +54,11 @@ pub fn utc_offset_ms() -> i64 {
 /// Supports RFC3339, numeric Unix timestamps and common date formats. The
 /// format string accepts NSDateFormatter-style tokens such as `yyyy-MM-dd`.
 pub fn parse_date(input: &str, format: Option<&str>) -> Option<i64> {
-    let args = serde_json::json!({
-        "input": input,
-        "format": format,
-    });
-    let bytes = serde_json::to_vec(&args).ok()?;
+    let args = api::protocol::ParseDateArgs {
+        input: input.to_string(),
+        format: format.map(str::to_string),
+    };
+    let bytes = postcard::to_allocvec(&args).ok()?;
     ffi::call_host::<Option<i64>>(&bytes, ffi::parse_date_call)
         .ok()
         .flatten()

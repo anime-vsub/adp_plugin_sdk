@@ -1,11 +1,11 @@
 //! Low-level `adp` host imports and the response-buffer protocol.
 //!
-//! Every host import writes a JSON envelope into a caller-provided guest buffer
-//! and returns the number of bytes written. A negative return value is
-//! `-(required_capacity)` so the guest can grow and retry without the host ever
-//! allocating in guest memory.
+//! Every host import writes a postcard-encoded envelope into a caller-provided
+//! guest buffer and returns the number of bytes written. A negative return
+//! value is `-(required_capacity)` so the guest can grow and retry without the
+//! host ever allocating in guest memory.
 
-use api::{PluginError, WireError};
+use api::{HostReply, PluginError};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -532,32 +532,7 @@ mod bindings {
     }
 }
 
-/// Envelope returned by host imports.
-#[derive(Debug, serde::Deserialize)]
-#[serde(bound(deserialize = "T: serde::de::DeserializeOwned"))]
-struct HostReply<T> {
-    ok: bool,
-    #[serde(default)]
-    result: Option<T>,
-    #[serde(default)]
-    error: Option<WireError>,
-}
-
-impl<T> HostReply<T> {
-    fn into_result(self) -> Result<T, PluginError> {
-        if self.ok {
-            self.result
-                .ok_or_else(|| PluginError::Internal("host response missing result".into()))
-        } else {
-            Err(self
-                .error
-                .map(WireError::into_plugin_error)
-                .unwrap_or_else(|| PluginError::Internal("host call failed".into())))
-        }
-    }
-}
-
-/// Call a host import that writes JSON into a guest-provided buffer.
+/// Call a host import that writes a postcard reply into a guest-provided buffer.
 #[allow(dead_code)]
 pub(crate) fn call_with_buffer<T: DeserializeOwned>(
     mut call: impl FnMut(*const u8, usize, *mut u8, usize) -> i32,
@@ -572,7 +547,7 @@ pub(crate) fn call_with_buffer<T: DeserializeOwned>(
                     "host wrote past response buffer".into(),
                 ));
             }
-            let reply: HostReply<T> = serde_json::from_slice(&out[..written])
+            let reply: HostReply<T> = postcard::from_bytes(&out[..written])
                 .map_err(|e| PluginError::Internal(format!("invalid host response: {e}")))?;
             return reply.into_result();
         }
@@ -594,7 +569,7 @@ pub(crate) fn call_with_buffer<T: DeserializeOwned>(
     }
 }
 
-/// Call a host import that takes raw input bytes and writes a JSON reply.
+/// Call a host import that takes raw input bytes and writes a postcard reply.
 pub(crate) fn call_host<T: DeserializeOwned>(
     input: &[u8],
     call: impl FnMut(&[u8], &mut [u8]) -> i32,
@@ -610,7 +585,7 @@ pub(crate) fn call_host<T: DeserializeOwned>(
                     "host wrote past response buffer".into(),
                 ));
             }
-            let reply: HostReply<T> = serde_json::from_slice(&out[..written])
+            let reply: HostReply<T> = postcard::from_bytes(&out[..written])
                 .map_err(|e| PluginError::Internal(format!("invalid host response: {e}")))?;
             return reply.into_result();
         }
@@ -670,7 +645,7 @@ pub(crate) fn serialize_or_error<T: Serialize>(
     value: &T,
     what: &str,
 ) -> Result<Vec<u8>, PluginError> {
-    serde_json::to_vec(value)
+    postcard::to_allocvec(value)
         .map_err(|e| PluginError::Internal(format!("failed to encode {what}: {e}")))
 }
 

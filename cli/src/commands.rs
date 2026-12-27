@@ -1955,6 +1955,9 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
             Ok(manifest)
         }) {
             Ok(manifest) => {
+                let base = base_url.trim_end_matches('/');
+                let icon = extract_package_icon(&path, dir, &manifest.id)
+                    .map(|_| format!("{base}/{}.png", manifest.id));
                 entries.push(json!({
                     "id": manifest.id,
                     "name": manifest.name,
@@ -1965,7 +1968,8 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
                     "abi_version": manifest.abi_version,
                     "file": file_name,
                     "size": size,
-                    "url": format!("{}/{}", base_url.trim_end_matches('/'), file_name),
+                    "url": format!("{base}/{file_name}"),
+                    "icon": icon,
                 }));
             }
             Err(error) => {
@@ -1984,6 +1988,21 @@ fn repo_index_json(dir: &Path, base_url: &str) -> CliResult<Vec<u8>> {
     let mut body = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
     body.push(b'\n');
     Ok(body)
+}
+
+/// Copy the package's embedded icon into the published directory so repository
+/// rows can render the real source artwork without downloading the package.
+fn extract_package_icon(path: &Path, out_dir: &Path, id: &str) -> Option<()> {
+    let bytes = fs::read(path).ok()?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut icon = archive.by_name(api::DEFAULT_ICON_ENTRY).ok()?;
+    let mut data = Vec::new();
+    icon.read_to_end(&mut data).ok()?;
+    if data.is_empty() {
+        return None;
+    }
+    fs::write(out_dir.join(format!("{id}.png")), data).ok()?;
+    Some(())
 }
 
 fn resolve_plugin_dir(path: Option<&Path>) -> CliResult<PathBuf> {

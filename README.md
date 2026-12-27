@@ -6,7 +6,7 @@ A plugin is either a Rust crate compiled to WebAssembly, a Rhai script
 (raw text, validated AST envelope, or Grain bytecode), or a Luau script
 (`main.luau` plus optional sibling `.luau` modules) packed into a `.adp`
 archive. The ani_dub app loads packages from its sources folder through the
-`plugin_runtime` host and calls them over a compact MessagePack binary contract — no native
+`plugin_runtime` host and calls them over a compact postcard binary contract — no native
 code, no direct filesystem/network access except through host capabilities.
 
 This repository contains four crates:
@@ -699,7 +699,7 @@ The guest exports:
 | `adp_alloc` | `(i32) -> i32` | Allocate a request/response buffer |
 | `adp_free` | `(i32, i32)` | Free a buffer with its capacity |
 | `adp_free_result` | `(i32)` | Free the buffer returned by `adp_call` |
-| `adp_call` | `(i32, i32) -> i32` | `(ptr, len)` of the MessagePack-encoded `PluginCall`, returns the result pointer |
+| `adp_call` | `(i32, i32) -> i32` | `(ptr, len)` of the postcard-encoded `PluginCall`, returns the result pointer |
 
 The host imports, all under the `adp` module: `http_request`, `log`, `now_ms`,
 `utc_offset_ms`, `parse_date`, `cache_get`, `cache_set`, `defaults_get`,
@@ -717,8 +717,8 @@ envelope into a caller-provided guest buffer and returns the byte count, or
 `-(required_capacity)` when the buffer is too small. Reserved negative sentinels
 report an unavailable capability.
 
-`adp_call` receives a MessagePack-encoded `PluginCall` enum and returns a pointer
-to `[len: i32 LE][cap: i32 LE]` followed by a MessagePack-encoded
+`adp_call` receives a postcard-encoded `PluginCall` enum and returns a pointer
+to `[len: i32 LE][cap: i32 LE]` followed by a postcard-encoded
 `BinaryResponse` (`ok`, `data: Option<Vec<u8>>`, `error`). Operation payloads and
 results are encoded once directly from their DTOs, avoiding JSON strings and
 intermediate `serde_json::Value` trees inside the guest; legacy JSON replies are

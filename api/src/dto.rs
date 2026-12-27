@@ -92,10 +92,9 @@ pub struct CategoryLink {
 }
 
 /// A configured filter value applied by the viewer and sent back to the
-/// source on search. Serialized as `{"type": "...", "id": "...", ...}`,
-/// matching the Komorei wire format.
+/// source on search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum FilterValue {
     /// A string from a text field.
     Text { id: String, value: String },
@@ -141,9 +140,9 @@ pub struct SortFilterDefault {
     pub ascending: bool,
 }
 
-/// The kind of a search filter, serialized with a `type` discriminator.
+/// The kind of a search filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum FilterKind {
     /// A text field.
     Text { placeholder: Option<String> },
@@ -208,7 +207,6 @@ pub struct Filter {
     pub id: String,
     pub title: Option<String>,
     pub hide_from_header: Option<bool>,
-    #[serde(flatten)]
     pub kind: FilterKind,
 }
 

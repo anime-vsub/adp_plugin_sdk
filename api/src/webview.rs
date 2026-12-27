@@ -82,17 +82,9 @@ pub struct WebViewResponse {
     pub status: Option<u16>,
     /// Serialized `document.documentElement.outerHTML`.
     pub html: String,
-    /// Value of the requested script, if any.
+    /// JSON text of the requested script result, if any.
     #[serde(default)]
-    pub value: Option<serde_json::Value>,
+    pub value: Option<String>,
     #[serde(default)]
     pub cookies: Vec<WebViewCookie>,
-}
-
-impl WebViewResponse {
-    /// Deserialize the script result as a typed value.
-    pub fn value<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
-        let value = self.value.as_ref()?;
-        serde_json::from_value(value.clone()).ok()
-    }
 }

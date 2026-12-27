@@ -15,6 +15,7 @@ testkit = { workspace = true }
 plugin_runtime = { path = "../../core/plugin_runtime" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+postcard = { workspace = true }
 zip = { workspace = true }
 clap = { workspace = true }
 wasmparser = { workspace = true }

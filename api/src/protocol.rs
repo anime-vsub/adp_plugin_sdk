@@ -1,54 +1,17 @@
 //! Host <-> guest wire protocol shared by the wasm runtime and guest SDK.
 //!
-//! Legacy JSON envelopes remain for compatibility with CLI inspection tools;
-//! the wasm ABI uses typed MessagePack framing for the DTOs.
+//! Every message crossing the plugin boundary is encoded with `postcard`, a
+//! compact non-self-describing binary format. Keeping the wire schema derived
+//! from the shared DTOs avoids JSON envelopes and intermediate value trees
+//! inside the wasm fuel budget.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{
     Filter, HomeFeed, Listing, ListingRequest, MediaCard, MediaDetail, RecommendationsRequest,
     ResolvedStream, SearchPage, SearchQuery, SourceMeta, StreamRequest, UpdateDetailRequest,
     PluginError,
 };
-
-/// One `adp_call` request: operation name plus JSON payload.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallRequest {
-    pub op: String,
-    #[serde(default)]
-    pub payload: Value,
-}
-
-/// Envelope returned by the guest `adp_call` export.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallResponse {
-    pub ok: bool,
-    #[serde(default)]
-    pub data: Option<Value>,
-    #[serde(default)]
-    pub error: Option<WireError>,
-}
-
-impl CallResponse {
-    pub fn ok<T: Serialize>(value: T) -> Result<Self, PluginError> {
-        let data = serde_json::to_value(value)
-            .map_err(|e| PluginError::Internal(format!("failed to encode response: {e}")))?;
-        Ok(Self {
-            ok: true,
-            data: Some(data),
-            error: None,
-        })
-    }
-
-    pub fn err(error: &PluginError) -> Self {
-        Self {
-            ok: false,
-            data: None,
-            error: Some(WireError::from(error)),
-        }
-    }
-}
 
 /// JSON-friendly error representation that survives the wasm boundary and can
 /// also travel through host imports (HTTP, cache, ...).
@@ -125,12 +88,10 @@ impl WireError {
     }
 }
 
-
-/// Binary (MessagePack) call envelope used by the wasm ABI and SDK.
+/// Call envelope used by the wasm ABI and SDK.
 ///
-/// Compared with the legacy JSON envelope this carries typed DTOs directly and
-/// keeps only the encoded result payload as bytes, avoiding intermediate
-/// `serde_json::Value` trees inside the wasm fuel budget.
+/// Carries typed DTOs directly and keeps only the encoded result payload as
+/// bytes, avoiding intermediate JSON `Value` trees inside the wasm fuel budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PluginCall {
     Meta,
@@ -172,7 +133,7 @@ pub struct BinaryResponse {
 
 impl BinaryResponse {
     pub fn ok<T: Serialize>(value: T) -> std::result::Result<Self, PluginError> {
-        let data = rmp_serde::to_vec(&value)
+        let data = postcard::to_allocvec(&value)
             .map_err(|e| PluginError::Internal(format!("failed to encode response: {e}")))?;
         Ok(Self {
             ok: true,
@@ -188,6 +149,113 @@ impl BinaryResponse {
             error: Some(WireError::from(error)),
         }
     }
+}
+
+/// Envelope returned by host imports (`adp::*`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostReply<T> {
+    pub ok: bool,
+    pub result: Option<T>,
+    pub error: Option<WireError>,
+}
+
+impl<T> HostReply<T> {
+    pub fn ok(result: T) -> Self {
+        Self {
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(error: &PluginError) -> Self {
+        Self {
+            ok: false,
+            result: None,
+            error: Some(WireError::from(error)),
+        }
+    }
+
+    pub fn into_result(self) -> Result<T, PluginError> {
+        if self.ok {
+            self.result
+                .ok_or_else(|| PluginError::Internal("host response missing result".into()))
+        } else {
+            Err(self
+                .error
+                .map(WireError::into_plugin_error)
+                .unwrap_or_else(|| PluginError::Internal("host call failed".into())))
+        }
+    }
+}
+
+/// Arguments for HTML RPCs that only carry a handle.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HtmlHandleArgs {
+    pub handle: u32,
+}
+
+/// Arguments for `html_select`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlSelectArgs {
+    pub handle: u32,
+    pub selector: String,
+}
+
+/// Arguments for `html_node`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HtmlNodeArgs {
+    pub handle: u32,
+    pub index: u32,
+}
+
+/// Arguments for attribute lookups.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlAttrArgs {
+    pub handle: u32,
+    pub name: String,
+}
+
+/// Arguments for setting an attribute.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlAttrSetArgs {
+    pub handle: u32,
+    pub name: String,
+    pub value: String,
+}
+
+/// Arguments for class operations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlClassArgs {
+    pub handle: u32,
+    pub class: String,
+}
+
+/// Arguments for text mutations / escaping.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlTextArgs {
+    pub handle: u32,
+    pub text: String,
+}
+
+/// Arguments for HTML mutations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlHtmlArgs {
+    pub handle: u32,
+    pub html: String,
+}
+
+/// Arguments for escaping / unescaping standalone HTML text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlValueArgs {
+    pub text: String,
+}
+
+/// Arguments for `parse_date`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParseDateArgs {
+    pub input: String,
+    pub format: Option<String>,
 }
 
 // Ensure every DTO accepted/produced by the binary ABI keeps its serialization

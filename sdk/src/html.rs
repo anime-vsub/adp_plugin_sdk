@@ -8,8 +8,11 @@
 //! `Option<Element>` for a single node. Both expose Aidoku-style mutation
 //! helpers such as `set_text`, `set_html`, `set_attr` and `remove_attr`.
 
+use api::protocol::{
+    HtmlAttrArgs, HtmlAttrSetArgs, HtmlClassArgs, HtmlHandleArgs, HtmlHtmlArgs, HtmlNodeArgs,
+    HtmlSelectArgs, HtmlTextArgs, HtmlValueArgs,
+};
 use api::{HttpResponse, PluginError, Result, WebViewResponse};
-use serde::Serialize;
 
 use crate::ffi;
 
@@ -363,22 +366,29 @@ impl Elements {
 
     /// Replace the contents of matched nodes with text.
     pub fn set_text(&self, text: &str) -> Result<()> {
-        mutate_str(self.handle, "text", text, ffi::html_set_text_call)
+        mutate(
+            self.handle,
+            HtmlTextArgs {
+                handle: self.handle,
+                text: text.to_string(),
+            },
+            ffi::html_set_text_call,
+        )
     }
 
     /// Replace the contents of matched nodes with parsed HTML.
     pub fn set_html(&self, html: &str) -> Result<()> {
-        mutate_str(self.handle, "html", html, ffi::html_set_html_call)
+        mutate_html(self.handle, html, ffi::html_set_html_call)
     }
 
     /// Append HTML inside matched nodes.
     pub fn append(&self, html: &str) -> Result<()> {
-        mutate_str(self.handle, "html", html, ffi::html_append_call)
+        mutate_html(self.handle, html, ffi::html_append_call)
     }
 
     /// Prepend HTML inside matched nodes.
     pub fn prepend(&self, html: &str) -> Result<()> {
-        mutate_str(self.handle, "html", html, ffi::html_prepend_call)
+        mutate_html(self.handle, html, ffi::html_prepend_call)
     }
 
     /// Remove matched nodes from their parent.
@@ -388,22 +398,51 @@ impl Elements {
 
     /// Set an attribute on matched nodes.
     pub fn set_attr(&self, name: &str, value: &str) -> Result<()> {
-        mutate_attr(self.handle, name, Some(value), ffi::html_set_attr_call)
+        mutate(
+            self.handle,
+            HtmlAttrSetArgs {
+                handle: self.handle,
+                name: name.to_string(),
+                value: value.to_string(),
+            },
+            ffi::html_set_attr_call,
+        )
     }
 
     /// Remove an attribute from matched nodes.
     pub fn remove_attr(&self, name: &str) -> Result<()> {
-        mutate_attr(self.handle, name, None, ffi::html_remove_attr_call)
+        mutate(
+            self.handle,
+            HtmlAttrArgs {
+                handle: self.handle,
+                name: name.to_string(),
+            },
+            ffi::html_remove_attr_call,
+        )
     }
 
     /// Add a class to matched nodes.
     pub fn add_class(&self, class: &str) -> Result<()> {
-        mutate_str(self.handle, "class", class, ffi::html_add_class_call)
+        mutate(
+            self.handle,
+            HtmlClassArgs {
+                handle: self.handle,
+                class: class.to_string(),
+            },
+            ffi::html_add_class_call,
+        )
     }
 
     /// Remove a class from matched nodes.
     pub fn remove_class(&self, class: &str) -> Result<()> {
-        mutate_str(self.handle, "class", class, ffi::html_remove_class_call)
+        mutate(
+            self.handle,
+            HtmlClassArgs {
+                handle: self.handle,
+                class: class.to_string(),
+            },
+            ffi::html_remove_class_call,
+        )
     }
 }
 
@@ -606,48 +645,39 @@ impl Element {
     }
 }
 
-fn mutate_str(
+fn encode_rpc<T: serde::Serialize>(args: &T) -> Result<Vec<u8>> {
+    postcard::to_allocvec(args)
+        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))
+}
+
+fn mutate<T: serde::Serialize>(
     handle: u32,
-    field: &'static str,
-    value: &str,
+    args: T,
     rpc: fn(&[u8], &mut [u8]) -> i32,
 ) -> Result<()> {
     if handle == 0 {
         return Ok(());
     }
-    let input = serde_json::to_vec(&serde_json::json!({
-        "handle": handle,
-        field: value,
-    }))
-    .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&args)?;
     ffi::call_host(&input, rpc)
+}
+
+fn mutate_html(handle: u32, html: &str, rpc: fn(&[u8], &mut [u8]) -> i32) -> Result<()> {
+    mutate(
+        handle,
+        HtmlHtmlArgs {
+            handle,
+            html: html.to_string(),
+        },
+        rpc,
+    )
 }
 
 fn mutate_no_arg(handle: u32, rpc: fn(&[u8], &mut [u8]) -> i32) -> Result<()> {
     if handle == 0 {
         return Ok(());
     }
-    ffi::call_host(&handle_args(handle)?, rpc)
-}
-
-fn mutate_attr(
-    handle: u32,
-    name: &str,
-    value: Option<&str>,
-    rpc: fn(&[u8], &mut [u8]) -> i32,
-) -> Result<()> {
-    if handle == 0 {
-        return Ok(());
-    }
-    let input = match value {
-        Some(value) => serde_json::to_vec(&AttrSetArgs {
-            handle,
-            name,
-            value,
-        }),
-        None => serde_json::to_vec(&AttrArgs { handle, name }),
-    }
-    .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&HtmlHandleArgs { handle })?;
     ffi::call_host(&input, rpc)
 }
 
@@ -738,7 +768,8 @@ impl WebViewResponseExt for WebViewResponse {
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
-        self.value::<T>()
+        let value = self.value.as_deref()?;
+        serde_json::from_str(value).ok()
     }
 }
 
@@ -790,26 +821,16 @@ pub fn unescape(text: &str) -> String {
     unescape_rpc(text).unwrap_or_default()
 }
 
-#[derive(Serialize)]
-struct SelectArgs<'a> {
-    handle: u32,
-    selector: &'a str,
-}
-
 fn select_rpc(handle: u32, selector: &str) -> Result<u32> {
-    let input = serde_json::to_vec(&SelectArgs { handle, selector })
-        .map_err(|e| PluginError::Internal(format!("encode select request: {e}")))?;
+    let input = encode_rpc(&HtmlSelectArgs {
+        handle,
+        selector: selector.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_select_call)
 }
 
-#[derive(Serialize)]
-struct HandleArgs {
-    handle: u32,
-}
-
 fn handle_args(handle: u32) -> Result<Vec<u8>> {
-    serde_json::to_vec(&HandleArgs { handle })
-        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))
+    encode_rpc(&HtmlHandleArgs { handle })
 }
 
 fn len_rpc(handle: u32) -> Result<usize> {
@@ -824,45 +845,16 @@ fn outer_html_rpc(handle: u32) -> Result<String> {
     ffi::call_host(&handle_args(handle)?, ffi::html_outer_html_call)
 }
 
-#[derive(Serialize)]
-struct NodeArgs {
-    handle: u32,
-    index: u32,
-}
-
 fn node_rpc(handle: u32, index: u32) -> Result<u32> {
-    let input = serde_json::to_vec(&NodeArgs { handle, index })
-        .map_err(|e| PluginError::Internal(format!("encode node request: {e}")))?;
+    let input = encode_rpc(&HtmlNodeArgs { handle, index })?;
     ffi::call_host(&input, ffi::html_node_call)
 }
 
-#[derive(Serialize)]
-struct AttrArgs<'a> {
-    handle: u32,
-    name: &'a str,
-}
-
-#[derive(Serialize)]
-struct AttrSetArgs<'a> {
-    handle: u32,
-    name: &'a str,
-    value: &'a str,
-}
-
-#[derive(Serialize)]
-struct ClassArgs<'a> {
-    handle: u32,
-    class: &'a str,
-}
-
-#[derive(Serialize)]
-struct ValueArgs<'a> {
-    text: &'a str,
-}
-
 fn attr_rpc(handle: u32, name: &str) -> Result<Option<String>> {
-    let input = serde_json::to_vec(&AttrArgs { handle, name })
-        .map_err(|e| PluginError::Internal(format!("encode attr request: {e}")))?;
+    let input = encode_rpc(&HtmlAttrArgs {
+        handle,
+        name: name.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_attr_call)
 }
 
@@ -903,26 +895,32 @@ fn body_rpc(handle: u32) -> Result<Option<u32>> {
 }
 
 fn has_class_rpc(handle: u32, class: &str) -> Result<bool> {
-    let input = serde_json::to_vec(&ClassArgs { handle, class })
-        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&HtmlClassArgs {
+        handle,
+        class: class.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_has_class_call)
 }
 
 fn has_attr_rpc(handle: u32, name: &str) -> Result<bool> {
-    let input = serde_json::to_vec(&AttrArgs { handle, name })
-        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&HtmlAttrArgs {
+        handle,
+        name: name.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_has_attr_call)
 }
 
 fn escape_rpc(text: &str) -> Result<String> {
-    let input = serde_json::to_vec(&ValueArgs { text })
-        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&HtmlValueArgs {
+        text: text.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_escape_call)
 }
 
 fn unescape_rpc(text: &str) -> Result<String> {
-    let input = serde_json::to_vec(&ValueArgs { text })
-        .map_err(|e| PluginError::Internal(format!("encode HTML request: {e}")))?;
+    let input = encode_rpc(&HtmlValueArgs {
+        text: text.to_string(),
+    })?;
     ffi::call_host(&input, ffi::html_unescape_call)
 }
 

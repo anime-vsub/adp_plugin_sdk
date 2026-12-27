@@ -22,7 +22,7 @@ fn card() -> api::MediaCard {
 }
 
 #[test]
-fn filter_descriptor_uses_flat_type_discriminator() {
+fn filter_descriptor_round_trips_external_kind() {
     let filter = Filter {
         id: "genre".into(),
         title: Some("Thể loại".into()),
@@ -39,14 +39,20 @@ fn filter_descriptor_uses_flat_type_discriminator() {
     };
     let value = serde_json::to_value(&filter).unwrap();
     assert_eq!(value["id"], "genre");
-    assert_eq!(value["type"], "multi-select");
-    assert_eq!(value["options"], json!(["Hành động", "Phiêu lưu"]));
+    assert_eq!(value["kind"]["multi_select"]["is_genre"], true);
+    assert_eq!(
+        value["kind"]["multi_select"]["options"],
+        json!(["Hành động", "Phiêu lưu"])
+    );
     let parsed: Filter = serde_json::from_value(json!({
         "id": "sort",
         "title": "Sắp xếp",
-        "type": "sort",
-        "options": ["Mới nhất", "Xem nhiều"],
-        "default": {"index": 1, "ascending": false}
+        "kind": {
+            "sort": {
+                "options": ["Mới nhất", "Xem nhiều"],
+                "default": {"index": 1, "ascending": false}
+            }
+        }
     }))
     .unwrap();
     assert_eq!(parsed.id, "sort");
@@ -95,9 +101,12 @@ fn filter_values_round_trip_and_apply_to_search_queries() {
         },
     ];
     let serialized = serde_json::to_value(&values).unwrap();
-    assert_eq!(serialized[3]["type"], "select");
-    assert_eq!(serialized[4]["type"], "multi-select");
-    assert_eq!(serialized[4]["included"], json!(["Hành động"]));
+    assert_eq!(serialized[3]["select"]["id"], "year");
+    assert_eq!(serialized[4]["multi_select"]["id"], "genre");
+    assert_eq!(
+        serialized[4]["multi_select"]["included"],
+        json!(["Hành động"])
+    );
     let parsed: Vec<FilterValue> = serde_json::from_value(serialized).unwrap();
     assert_eq!(parsed, values);
 
@@ -228,4 +237,41 @@ fn media_card_uses_language_tagged_titles() {
     assert_eq!(value["titles"][0]["title"], "リッチショー");
     let round_trip: api::MediaCard = serde_json::from_value(value).unwrap();
     assert_eq!(round_trip, card());
+}
+
+#[test]
+fn postcard_round_trips_filters_and_queries() {
+    let filter = Filter {
+        id: "genre".into(),
+        title: Some("Thể loại".into()),
+        hide_from_header: None,
+        kind: FilterKind::MultiSelect {
+            is_genre: true,
+            can_exclude: false,
+            uses_tag_style: true,
+            options: vec!["Hành động".into(), "Phiêu lưu".into()],
+            ids: None,
+            default_included: None,
+            default_excluded: None,
+        },
+    };
+    let bytes = postcard::to_allocvec(&filter).unwrap();
+    let decoded: Filter = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, filter);
+
+    let query = SearchQuery {
+        text: "demo".into(),
+        page: PagedRequest {
+            page: 1,
+            per_page: 24,
+        },
+        filters: vec![FilterValue::MultiSelect {
+            id: "genre".into(),
+            included: vec!["Hành động".into()],
+            excluded: Vec::new(),
+        }],
+    };
+    let bytes = postcard::to_allocvec(&query).unwrap();
+    let decoded: SearchQuery = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, query);
 }
