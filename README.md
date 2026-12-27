@@ -9,13 +9,14 @@ archive. The ani_dub app loads packages from its sources folder through the
 `plugin_runtime` host and calls them over a compact MessagePack binary contract — no native
 code, no direct filesystem/network access except through host capabilities.
 
-This repository contains three crates:
+This repository contains four crates:
 
 | Crate | Kind | Purpose |
 | --- | --- | --- |
 | `api` | lib (host-agnostic) | `SourcePlugin` trait, DTOs, HTTP types, manifest and protocol envelopes. Shared with the app. |
 | `sdk` | lib (guest) | `register_plugin!` / `register_source!`, logging, HTTP/cache and host-backed HTML/JavaScript bindings. The wasm module stays tiny: the host runs the HTML parser, DOM selectors and JavaScript engine. |
-| `cli` | bin `adp` | `init`, `check`, `build`, `package`, `verify`, `serve`, `repo init/add/list/check/build/index`; supports Rust wasm and all Rhai/Luau forms. |
+| `cli` | bin `adp` | `init`, `check`, `build`, `package`, `verify`, `test`, `serve`, `repo init/add/list/check/build/index`; supports Rust wasm and all Rhai/Luau forms. |
+| `testkit` | lib (tests) | Fixture JSON loader, `FixtureTransport` mock HTTP backend, partial-result assertions and `run_source_cases` for Rust, Rhai and Luau fixtures. |
 
 Minimum Rust: **1.101**. Plugin guests always build for `wasm32-unknown-unknown`:
 
@@ -38,6 +39,7 @@ adp check            # Cargo.toml + `cargo check` (or Rhai compile), no package 
 adp build
 adp package          # produces my-source.adp; verifies before writing
 adp verify my-source.adp
+adp test             # run tests/cases.json against the packaged plugin
 ```
 
 Inside a plugin monorepo (`adp-plugins` layout with `sources/` and `public/`),
@@ -88,6 +90,71 @@ adp verify my-luau-source.adp
 Luau scripts use colon method syntax (`page:select("video source"):first():attr("src")`,
 `request(url):header("Referer", referer):timeout(5000):send()`). Editor and
 `luau-analyze` type definitions live in `luau/adp.d.luau`.
+
+## Testing plugins
+
+`adp test` packages the source (or accepts a `.adp` path), loads it through the
+headless `plugin_runtime` host with fixture-backed HTTP transport and runs JSON
+cases. `adp init` creates a sample `tests/cases.json` for every format; Rust
+templates also wire the same file into `cargo test` through the `testkit` crate.
+
+```bash
+adp test                         # uses tests/cases.json from the plugin dir
+adp test path/to/source --cases path/to/cases.json
+adp test path/to/package.adp --cases path/to/cases.json
+```
+
+Fixture file shape:
+
+```json
+{
+  "fixtures": [
+    {
+      "url": "https://example.test/watch/42",
+      "method": "GET",
+      "status": 200,
+      "headers": { "content-type": "text/html" },
+      "body": "<html><body><video src='/video.m3u8'></video></body></html>"
+    }
+  ],
+  "cases": [
+    {
+      "name": "home returns a feed",
+      "call": "get_home",
+      "expect": { "sections": [] }
+    },
+    {
+      "name": "search echoes the query",
+      "call": "search",
+      "input": {
+        "text": "demo",
+        "page": { "page": 1, "per_page": 10 },
+        "filters": []
+      },
+      "expect": { "query": "demo", "items": [], "has_more": false }
+    }
+  ]
+}
+```
+
+Supported calls: `meta`, `get_home`, `search`, `get_update_detail` (alias
+`get_detail`), `resolve_stream`, `get_recommendations`, `get_listings`,
+`get_listing` and `get_filters`. `expect` performs partial JSON matching (extra
+object fields are allowed; array lengths must match), optionally replaced by
+`"expect_error": "substring"`. Fixtures can use `"body_file": "relative.html"`
+for large HTML captures.
+
+Rust plugins can use the same suite directly with `testkit`:
+
+```rust
+#[test]
+fn fixture_cases_pass() {
+    let suite = testkit::FixtureSuite::load("tests/cases.json").unwrap();
+    let transport = suite.transport();
+    let source = MySource::new(Box::new(transport));
+    testkit::assert_source_cases(&source, &suite).unwrap();
+}
+```
 
 Generated crates track the published repository:
 

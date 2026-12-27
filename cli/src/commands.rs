@@ -3,6 +3,7 @@ use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use api::{PluginFormat, PluginManifest};
@@ -91,21 +92,28 @@ pub fn init(options: InitOptions) -> CliResult<()> {
     // plugin scaffolded anywhere builds without a local SDK checkout. Passing
     // `--sdk-path` (or `ADP_SDK_PATH`) switches to path dependencies for SDK
     // development against an unpublished working copy.
-    let sdk_dep = match sdk_path {
+    let (sdk_dep, testkit_dep) = match sdk_path {
         Some(sdk) => {
             let relative = relative_path(&dir, &sdk);
-            format!(
-                "sdk = {{ path = {:?} }}\napi = {{ path = {:?} }}",
-                relative.to_string_lossy(),
-                relative
-                    .parent()
-                    .map(|parent| parent.join("api").to_string_lossy().to_string())
-                    .unwrap_or_else(|| "../api".to_string())
+            let sdk_root = relative
+                .parent()
+                .map(|parent| parent.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from(".."));
+            (
+                format!(
+                    "sdk = {{ path = {:?} }}\napi = {{ path = {:?} }}",
+                    relative.to_string_lossy(),
+                    sdk_root.join("api").to_string_lossy(),
+                ),
+                format!(
+                    "{{ path = {:?} }}",
+                    sdk_root.join("testkit").to_string_lossy()
+                ),
             )
         }
         None => {
             let dep = format!("{{ git = \"{SDK_REPO}\", branch = \"{SDK_BRANCH}\" }}");
-            format!("sdk = {dep}\napi = {dep}")
+            (format!("sdk = {dep}\napi = {dep}"), dep)
         }
     };
 
@@ -151,6 +159,9 @@ crate-type = ["cdylib", "rlib"]
 {sdk_dep}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
+
+[dev-dependencies]
+testkit = {testkit_dep}
 
 [profile.release]
 opt-level = "s"
@@ -234,6 +245,13 @@ strip = true
             options.force,
         )?;
     }
+    fs::create_dir_all(dir.join("tests")).map_err(|e| e.to_string())?;
+    let cases = if options.format == PluginFormat::Wasm {
+        starter_cases()
+    } else {
+        starter_script_cases()
+    };
+    write_file(&dir.join("tests/cases.json"), cases, options.force)?;
     // The manifest is generated from Cargo.toml and gitignored; create it now
     // so editors can inspect the effective package metadata.
     write_manifest(&dir, &manifest)?;
@@ -749,8 +767,93 @@ impl SourcePlugin for Source {{
 }}
 
 register_source!(Source);
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn fixture_cases_pass() {{
+        let suite = testkit::FixtureSuite::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/cases.json"
+        ))
+        .expect("load fixture cases");
+        testkit::assert_source_cases(&Source, &suite).expect("fixture cases pass");
+    }}
+}}
 "#
     )
+}
+
+fn starter_cases() -> String {
+    r#"{
+  "cases": [
+    {
+      "name": "home returns a feed",
+      "call": "get_home",
+      "expect": { "sections": [] }
+    },
+    {
+      "name": "search echoes the query",
+      "call": "search",
+      "input": {
+        "text": "demo",
+        "page": { "page": 1, "per_page": 10 },
+        "filters": []
+      },
+      "expect": { "query": "demo", "items": [], "has_more": false }
+    }
+  ]
+}
+"#
+    .to_string()
+}
+
+fn starter_script_cases() -> String {
+    r#"{
+  "fixtures": [
+    {
+      "url": "https://example.com/watch/42",
+      "status": 200,
+      "headers": { "content-type": "text/html" },
+      "body": "<html><body><video><source src='https://cdn.example.test/42.m3u8'></video></body></html>"
+    }
+  ],
+  "cases": [
+    {
+      "name": "home returns a feed",
+      "call": "get_home",
+      "expect": { "sections": [] }
+    },
+    {
+      "name": "search echoes the query",
+      "call": "search",
+      "input": {
+        "text": "demo",
+        "page": { "page": 1, "per_page": 10 },
+        "filters": []
+      },
+      "expect": { "query": "demo", "items": [], "has_more": false }
+    },
+    {
+      "name": "resolve stream reads the fixture page",
+      "call": "resolve_stream",
+      "input": {
+        "media": { "id": "42", "url": "https://example.com/watch/42" },
+        "group_index": 0,
+        "episode_index": 0
+      },
+      "expect": {
+        "episode_label": "1",
+        "group_label": "Server 1",
+        "source": { "kind": "Hls", "url": "https://cdn.example.test/42.m3u8" }
+      }
+    }
+  ]
+}
+"#
+    .to_string()
 }
 
 fn starter_rhai_lib() -> String {
@@ -1246,6 +1349,140 @@ fn package_bytes(dir: &Path, manifest: &PluginManifest, entry_bytes: &[u8]) -> C
         writer.finish().map_err(|e| e.to_string())?;
     }
     Ok(buffer.into_inner())
+}
+
+pub fn test_plugin(path: Option<&Path>, cases: Option<&Path>) -> CliResult<()> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut cleanup: Option<PathBuf> = None;
+    let (package_path, plugin_dir) = match path {
+        Some(path) if path.is_file() => {
+            let package_path = absolute_from(&cwd, path);
+            let plugin_dir = package_path.parent().map(Path::to_path_buf);
+            (package_path, plugin_dir)
+        }
+        Some(path) => {
+            let dir = resolve_plugin_dir(Some(path))?;
+            let manifest = manifest_for(&dir)?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let tmp = std::env::temp_dir()
+                .join(format!("adp-test-{}-{stamp}", manifest.id));
+            fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+            let out = tmp.join(format!("{}.adp", manifest.id));
+            package(
+                Some(&dir),
+                PackageOptions {
+                    out: Some(out.clone()),
+                    no_build: false,
+                    wasm: None,
+                    entry: None,
+                    format: None,
+                    debug: false,
+                },
+            )?;
+            cleanup = Some(tmp);
+            (out, Some(dir))
+        }
+        None => {
+            if cwd.join("Cargo.toml").is_file() {
+                let dir = resolve_plugin_dir(None)?;
+                let manifest = manifest_for(&dir)?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos())
+                    .unwrap_or(0);
+                let tmp = std::env::temp_dir()
+                    .join(format!("adp-test-{}-{stamp}", manifest.id));
+                fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+                let out = tmp.join(format!("{}.adp", manifest.id));
+                package(
+                    Some(&dir),
+                    PackageOptions {
+                        out: Some(out.clone()),
+                        no_build: false,
+                        wasm: None,
+                        entry: None,
+                        format: None,
+                        debug: false,
+                    },
+                )?;
+                cleanup = Some(tmp);
+                (out, Some(dir))
+            } else if let Some(adp) = find_single_adp(&cwd) {
+                (adp.clone(), None)
+            } else {
+                return Err(format!(
+                    "no plugin directory or .adp package found in {}",
+                    cwd.display()
+                ));
+            }
+        }
+    };
+
+    let result = (|| -> CliResult<()> {
+        let cases_path = if let Some(cases) = cases {
+            absolute_from(&cwd, cases)
+        } else {
+            let mut candidates = Vec::new();
+            if let Some(dir) = &plugin_dir {
+                candidates.push(dir.join("tests/cases.json"));
+                candidates.push(dir.join("cases.json"));
+            }
+            candidates.push(cwd.join("tests/cases.json"));
+            candidates.push(cwd.join("cases.json"));
+            candidates
+                .into_iter()
+                .find(|path| path.is_file())
+                .ok_or_else(|| {
+                    "no fixture cases found; create tests/cases.json or pass `--cases`".to_string()
+                })?
+        };
+        let suite = testkit::FixtureSuite::load(&cases_path)?;
+        let manifest = read_package(&package_path).map(|(manifest, _)| manifest)?;
+        let services = Arc::new(plugin_runtime::HostServices {
+            source_id: manifest.id.clone(),
+            transport: suite.transport(),
+            logs: Arc::new(plugin_runtime::NoopLogSink),
+            defaults: Arc::new(plugin_runtime::MemoryDefaults::default()),
+            webview: Arc::new(plugin_runtime::NoopWebView),
+        });
+        let plugin = plugin_runtime::Plugin::open(
+            &package_path,
+            services,
+            plugin_runtime::PluginLimits::strict(),
+        )
+        .map_err(|error| error.to_string())?;
+        let report = testkit::run_source_cases(&plugin, &suite);
+        for case in &report.results {
+            if case.passed {
+                println!("ok {} [{}]", case.name, case.call);
+            } else {
+                eprintln!(
+                    "FAILED {} [{}]: {}",
+                    case.name,
+                    case.call,
+                    case.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
+        println!(
+            "{} passed, {} failed",
+            report.passed(),
+            report.failures()
+        );
+        if report.is_success() {
+            Ok(())
+        } else {
+            Err(format!("{} test case(s) failed", report.failures()))
+        }
+    })();
+
+    if let Some(dir) = cleanup {
+        let _ = fs::remove_dir_all(dir);
+    }
+    result
 }
 
 pub fn verify(path: Option<&Path>) -> CliResult<()> {
@@ -2167,9 +2404,12 @@ nsfw = false
         assert!(config.contains("getrandom_backend=\"custom\""));
         let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("sdk"));
+        assert!(cargo.contains("testkit"));
         assert!(!cargo.contains("format ="));
+        assert!(dir.join("tests/cases.json").is_file());
         let source = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(source.contains("register_source!"));
+        assert!(source.contains("testkit::assert_source_cases"));
         let manifest: PluginManifest =
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         manifest.validate().unwrap();
@@ -2205,6 +2445,10 @@ nsfw = false
             "unexpected dependency: {cargo}"
         );
         assert!(cargo.contains(&format!("api = {{ {expected} }}")));
+        assert!(
+            cargo.contains(&format!("testkit = {{ {expected} }}")),
+            "missing testkit: {cargo}"
+        );
         assert!(SDK_REPO.ends_with("anime-vsub/adp_plugin_sdk"));
     }
 
@@ -2378,6 +2622,38 @@ fn search(query) { #{ query: query.text, items: [], has_more: false } }
             assert_eq!(manifest.format.as_str(), format);
             assert_eq!(manifest.entry_path(), entry);
         }
+    }
+
+    #[test]
+    fn test_command_runs_fixture_cases_for_script_plugins() {
+        let (temp, adp) = rhai_fixture("test-command", "rhai-text");
+        let cases = temp.path().join("cases.json");
+        fs::write(
+            &cases,
+            r#"{
+  "cases": [
+    {"name": "home feed", "call": "get_home", "expect": {"sections": []}},
+    {"name": "search echo", "call": "search",
+     "input": {"text": "needle", "page": {"page": 1, "per_page": 10}, "filters": []},
+     "expect": {"query": "needle", "items": [], "has_more": false}}
+  ]
+}"#,
+        )
+        .unwrap();
+        test_plugin(Some(&adp), Some(&cases)).unwrap();
+
+        fs::write(
+            &cases,
+            r#"{
+  "cases": [
+    {"name": "fails on bad expectation", "call": "get_home",
+     "expect": {"sections": [{"id": "missing"}]}}
+  ]
+}"#,
+        )
+        .unwrap();
+        let error = test_plugin(Some(&adp), Some(&cases)).unwrap_err();
+        assert!(error.contains("1 test case(s) failed"), "{error}");
     }
 
     #[test]

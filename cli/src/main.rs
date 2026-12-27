@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[command(
     name = "adp",
     version,
-    about = "Authoring CLI for ani_dub wasm and Rhai plugins"
+    about = "Authoring CLI for ani_dub wasm, Rhai and Luau plugins"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -93,6 +93,14 @@ enum Command {
     Verify {
         /// Path to a `.adp` file or plugin directory (defaults to current directory)
         path: Option<PathBuf>,
+    },
+    /// Run fixture-driven test cases against a plugin package or source
+    Test {
+        /// Plugin directory or `.adp` package (defaults to current directory)
+        path: Option<PathBuf>,
+        /// Fixture cases JSON (defaults to `tests/cases.json` in the plugin)
+        #[arg(long)]
+        cases: Option<PathBuf>,
     },
     /// Serve a local plugin repository over HTTP
     Serve {
@@ -237,6 +245,9 @@ fn main() {
         )
         .map(|_| ()),
         Command::Verify { path } => commands::verify(path.as_deref()),
+        Command::Test { path, cases } => {
+            commands::test_plugin(path.as_deref(), cases.as_deref())
+        }
         Command::Serve { dir, host, port } => commands::serve(&dir, &host, port),
         Command::Repo { command } => match command {
             RepoCommand::Init { path, force } => {

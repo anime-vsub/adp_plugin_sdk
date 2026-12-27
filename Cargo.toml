@@ -4,6 +4,7 @@ members = [
     "api",
     "sdk",
     "cli",
+    "testkit",
 ]
 
 [workspace.package]
@@ -14,6 +15,7 @@ rust-version = "1.101"
 
 [workspace.dependencies]
 api = { path = "api" }
+testkit = { path = "testkit" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
