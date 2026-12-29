@@ -145,5 +145,9 @@ pub fn dispatch<P: SourcePlugin>(plugin: &P, call: PluginCall) -> RawCallRespons
             RawCallResponse::from_result(plugin.get_listing(request.listing, request.page))
         }
         PluginCall::GetFilters => RawCallResponse::from_result(plugin.get_filters()),
+        PluginCall::GetUser => RawCallResponse::from_result(plugin.get_user()),
+        PluginCall::CheckPermission(request) => {
+            RawCallResponse::from_result(plugin.check_permission(&request.action))
+        }
     }
 }

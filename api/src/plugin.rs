@@ -1,5 +1,5 @@
 use crate::dto::*;
-use crate::error::Result;
+use crate::error::{PluginError, Result};
 
 /// The single contract every media source implements.
 ///
@@ -60,5 +60,30 @@ pub trait SourcePlugin: Send + Sync {
     /// Optional: return an empty list when the source has no dynamic filters.
     fn get_filters(&self) -> Result<Vec<Filter>> {
         Ok(Vec::new())
+    }
+
+    /// Identity of the signed-in viewer.
+    ///
+    /// Mandatory for any package that declares `login_url`: the host refuses to
+    /// load such a package unless it answers this operation.
+    ///
+    /// Return `Err(PluginError::AuthRequired(_))` when nobody is signed in; the
+    /// UI then shows a placeholder avatar with a Login action. A transient
+    /// failure (network) means "not signed in" as far as the UI is concerned.
+    fn get_user(&self) -> Result<UserProfile> {
+        Err(PluginError::Unsupported("get_user".into()))
+    }
+
+    /// Gate run by the host before every plugin operation.
+    ///
+    /// `action` is the operation name (`get_home`, `search`, `resolve_stream`,
+    /// ...). `Ok(())` lets the call through; `Err(AuthRequired)` asks the viewer
+    /// to sign in; `Err(PermissionDenied)` means signed in but not allowed.
+    /// Keeping this on the plugin lets one place hold every access rule
+    /// (login required, premium only, region locked, ...).
+    ///
+    /// Default: allow everything, so packages without rules stay unchanged.
+    fn check_permission(&self, _action: &str) -> Result<()> {
+        Ok(())
     }
 }

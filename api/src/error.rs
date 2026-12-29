@@ -45,6 +45,10 @@ pub enum PluginError {
     /// The source needs an authenticated session before this operation can run.
     #[error("login required: {0}")]
     AuthRequired(String),
+
+    /// Signed in, but this action is not allowed for the current account.
+    #[error("permission denied for {action}: {message}")]
+    PermissionDenied { action: String, message: String },
 }
 
 impl PluginError {
@@ -60,29 +64,37 @@ impl PluginError {
     /// in the Flutter layer) so every source produces the same wording.
     pub fn user_message(&self) -> String {
         match self {
-            PluginError::Network(_) => "Không có kết nối mạng. Kiểm tra Wi-Fi rồi thử lại.".into(),
-            PluginError::Timeout(_) => "Máy chủ phản hồi quá lâu. Thử lại nhé.".into(),
+            PluginError::Network(_) => "No network connection. Check your Wi-Fi and try again.".into(),
+            PluginError::Timeout(_) => "The server took too long to respond. Try again.".into(),
             PluginError::RateLimited { .. } => {
-                "Bạn thao tác hơi nhanh. Đợi vài giây rồi thử lại.".into()
+                "You're going too fast. Wait a few seconds and try again.".into()
             }
             PluginError::HttpStatus { status: 404, .. } => {
-                "Nội dung này không còn trên nguồn phim.".into()
+                "This title is no longer available on the source.".into()
             }
             PluginError::HttpStatus { status, .. } => {
-                format!("Nguồn phim trả về lỗi {status}. Thử lại sau.")
+                format!("The source returned error {status}. Try again later.")
             }
-            PluginError::Parse(_) => "Dữ liệu phim không đọc được (nguồn có thể đã đổi).".into(),
-            PluginError::NoStream(_) => "Tập này chưa có nguồn phát.".into(),
+            PluginError::Parse(_) => {
+                "The source returned data we could not read (the site may have changed).".into()
+            }
+            PluginError::NoStream(_) => "This episode has no playable stream yet.".into(),
             PluginError::Unsupported(capability) => {
-                format!("Nguồn phim không hỗ trợ {capability}.")
+                format!("The source does not support {capability}.")
             }
             PluginError::NotFound(what) => {
-                format!("Không tìm thấy {what} trên nguồn phim.")
+                format!("Could not find {what} on the source.")
             }
             PluginError::AuthRequired(_) => {
-                "Nguồn phim này cần đăng nhập để xem nội dung.".into()
+                "This source needs you to sign in first.".into()
             }
-            PluginError::Internal(_) => "Có lỗi nội bộ. Thử lại giúp mình nhé.".into(),
+            PluginError::PermissionDenied { message, .. } if !message.trim().is_empty() => {
+                message.clone()
+            }
+            PluginError::PermissionDenied { .. } => {
+                "You do not have permission to do this on the source.".into()
+            }
+            PluginError::Internal(_) => "Something went wrong internally. Please try again.".into(),
         }
     }
 }

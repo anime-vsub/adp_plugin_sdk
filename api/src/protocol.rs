@@ -8,9 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Filter, HomeFeed, Listing, ListingRequest, MediaCard, MediaDetail, RecommendationsRequest,
-    ResolvedStream, SearchPage, SearchQuery, SourceMeta, StreamRequest, UpdateDetailRequest,
-    PluginError,
+    Filter, HomeFeed, Listing, ListingRequest, MediaCard, MediaDetail, PermissionRequest,
+    RecommendationsRequest, ResolvedStream, SearchPage, SearchQuery, SourceMeta, StreamRequest,
+    UpdateDetailRequest, PluginError,
 };
 
 /// JSON-friendly error representation that survives the wasm boundary and can
@@ -53,6 +53,17 @@ impl From<&PluginError> for WireError {
             PluginError::NotFound(message) => Self::new("not_found", message, false),
             PluginError::Internal(message) => Self::new("internal", message, false),
             PluginError::AuthRequired(message) => Self::new("auth_required", message, false),
+            PluginError::PermissionDenied { action, message } => Self {
+                kind: "permission_denied".into(),
+                message: if message.trim().is_empty() {
+                    format!("permission denied for {action}")
+                } else {
+                    message.clone()
+                },
+                retryable: false,
+                status: None,
+                retry_after_ms: None,
+            },
         }
     }
 }
@@ -85,6 +96,10 @@ impl WireError {
             "unsupported" => PluginError::Unsupported(self.message),
             "not_found" => PluginError::NotFound(self.message),
             "auth_required" => PluginError::AuthRequired(self.message),
+            "permission_denied" => PluginError::PermissionDenied {
+                action: String::new(),
+                message: self.message,
+            },
             _ => PluginError::Internal(self.message),
         }
     }
@@ -105,6 +120,8 @@ pub enum PluginCall {
     GetListings,
     GetListing(ListingRequest),
     GetFilters,
+    GetUser,
+    CheckPermission(PermissionRequest),
 }
 
 impl PluginCall {
@@ -119,6 +136,8 @@ impl PluginCall {
             Self::GetListings => "get_listings",
             Self::GetListing(_) => "get_listing",
             Self::GetFilters => "get_filters",
+            Self::GetUser => "get_user",
+            Self::CheckPermission(_) => "check_permission",
         }
     }
 }

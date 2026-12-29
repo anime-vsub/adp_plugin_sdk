@@ -912,3 +912,25 @@ pub struct RecommendationsRequest {
     pub media: MediaRef,
     pub limit: u32,
 }
+
+/// Identity the source reports for the signed-in viewer (`get_user`).
+///
+/// Returned only when the source has a usable session; when nobody is signed in
+/// the plugin answers `PluginError::AuthRequired` instead.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfile {
+    /// Display name shown in the plugin settings User section. Required.
+    pub name: String,
+    /// Avatar url or `data:` uri; optional, the UI falls back to a placeholder.
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+/// Payload for `check_permission` across the wasm ABI.
+///
+/// `action` is the operation name the host is about to run (`get_home`,
+/// `search`, ...), so a plugin can gate them individually.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRequest {
+    pub action: String,
+}
