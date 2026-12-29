@@ -1,6 +1,6 @@
 //! Controlled host capabilities available to a guest plugin.
 
-use api::{HttpMethod, HttpRequest, HttpResponse, PluginError, Result};
+use api::{HttpMethod, HttpRequest, HttpResponse, LoginRequest, LoginResponse, PluginError, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::ffi;
@@ -104,6 +104,29 @@ pub fn set_default<T: Serialize>(key: &str, value: &T) -> Result<()> {
     let raw = serde_json::to_string(value)
         .map_err(|e| PluginError::Internal(format!("failed to encode default: {e}")))?;
     defaults_set(key, &raw)
+}
+
+/// Opens an interactive login page in the host WebView.
+///
+/// The returned response reports whether the user completed login and the
+/// final URL. Cookies remain in the shared host cookie jar and are attached to
+/// subsequent HTTP requests automatically.
+pub fn login(url: &str) -> Result<LoginResponse> {
+    login_with(LoginRequest {
+        url: url.to_string(),
+        ..LoginRequest::default()
+    })
+}
+
+/// Opens a login page and waits for a success URL prefix or selector.
+pub fn login_with(request: LoginRequest) -> Result<LoginResponse> {
+    let input = ffi::serialize_or_error(&request, "login request")?;
+    ffi::call_host(&input, ffi::login_call)
+}
+
+/// Clears saved browser cookies for `domain`.
+pub fn logout(domain: &str) -> Result<()> {
+    ffi::call_host(domain.as_bytes(), ffi::logout_call)
 }
 
 /// Sends an HTTP request through the host transport.

@@ -52,6 +52,7 @@ impl From<&PluginError> for WireError {
             PluginError::Unsupported(message) => Self::new("unsupported", message, false),
             PluginError::NotFound(message) => Self::new("not_found", message, false),
             PluginError::Internal(message) => Self::new("internal", message, false),
+            PluginError::AuthRequired(message) => Self::new("auth_required", message, false),
         }
     }
 }
@@ -83,6 +84,7 @@ impl WireError {
             "no_stream" => PluginError::NoStream(self.message),
             "unsupported" => PluginError::Unsupported(self.message),
             "not_found" => PluginError::NotFound(self.message),
+            "auth_required" => PluginError::AuthRequired(self.message),
             _ => PluginError::Internal(self.message),
         }
     }

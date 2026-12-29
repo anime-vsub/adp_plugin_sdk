@@ -97,8 +97,100 @@ fn default_abi_version() -> u32 {
     ABI_VERSION
 }
 
-/// Declarative package metadata stored as `manifest.json` inside a `.adp`.
+/// Declarative setting type shown in the host settings UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSettingKind {
+    /// Boolean value stored as `"true"` or `"false"`.
+    #[default]
+    Toggle,
+    /// One value from a fixed list of options.
+    Select,
+    /// Free-form text value.
+    Text,
+    /// Masked text value such as an API key or password.
+    Secret,
+    /// Numeric value bound by `min`/`max`/`step`.
+    Stepper,
+}
+
+/// One selectable option for a [`PluginSettingKind::Select`] setting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSettingOption {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SettingDefaultInput {
+    String(String),
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+}
+
+fn deserialize_setting_default<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<SettingDefaultInput>::deserialize(deserializer)?.map(|value| match value {
+        SettingDefaultInput::String(value) => value,
+        SettingDefaultInput::Bool(value) => value.to_string(),
+        SettingDefaultInput::Int(value) => value.to_string(),
+        SettingDefaultInput::Float(value) => value.to_string(),
+    }))
+}
+
+/// One declarative plugin setting declared in the package manifest.
+///
+/// Values live in the plugin's persistent defaults store, so the plugin can
+/// read them with `defaults_get`/`settings_get` and the host UI can edit them
+/// without loading a separate configuration system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginSetting {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, alias = "subtitle")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub kind: PluginSettingKind,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_setting_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub options: Vec<PluginSettingOption>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+}
+
+impl PluginSetting {
+    /// Default shown and used when the user has not overridden the setting.
+    pub fn default_value(&self) -> String {
+        self.default.clone().unwrap_or_else(|| match self.kind {
+            PluginSettingKind::Toggle => "false".to_string(),
+            PluginSettingKind::Select => self
+                .options
+                .first()
+                .map(|option| option.id.clone())
+                .unwrap_or_default(),
+            PluginSettingKind::Stepper => self.min.unwrap_or(0.0).to_string(),
+            PluginSettingKind::Text | PluginSettingKind::Secret => String::new(),
+        })
+    }
+}
+
+/// Declarative package metadata stored as `manifest.json` inside a `.adp`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -131,6 +223,12 @@ pub struct PluginManifest {
     /// Optional archive entry path overriding the format default.
     #[serde(default)]
     pub entry: Option<String>,
+    /// User-configurable settings declared by the source.
+    #[serde(default)]
+    pub settings: Vec<PluginSetting>,
+    /// Optional interactive login page opened in the host browser.
+    #[serde(default)]
+    pub login_url: Option<String>,
 }
 
 impl PluginManifest {
@@ -188,6 +286,19 @@ impl PluginManifest {
         }
         if self.version.trim().is_empty() {
             return Err("manifest version must not be empty".to_string());
+        }
+        let mut setting_ids = std::collections::HashSet::new();
+        for setting in &self.settings {
+            let id = setting.id.trim();
+            if id.is_empty() {
+                return Err("manifest setting id must not be empty".to_string());
+            }
+            if !setting_ids.insert(id.to_string()) {
+                return Err(format!("duplicate manifest setting id `{id}`"));
+            }
+            if setting.kind == PluginSettingKind::Select && setting.options.is_empty() {
+                return Err(format!("select setting `{id}` has no options"));
+            }
         }
         let entry = self.entry_path();
         if entry.trim().is_empty()

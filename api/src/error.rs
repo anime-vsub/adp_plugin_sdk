@@ -41,6 +41,10 @@ pub enum PluginError {
     /// Provider-specific "does not exist" (e.g. post deleted).
     #[error("not found: {0}")]
     NotFound(String),
+
+    /// The source needs an authenticated session before this operation can run.
+    #[error("login required: {0}")]
+    AuthRequired(String),
 }
 
 impl PluginError {
@@ -74,6 +78,9 @@ impl PluginError {
             }
             PluginError::NotFound(what) => {
                 format!("Không tìm thấy {what} trên nguồn phim.")
+            }
+            PluginError::AuthRequired(_) => {
+                "Nguồn phim này cần đăng nhập để xem nội dung.".into()
             }
             PluginError::Internal(_) => "Có lỗi nội bộ. Thử lại giúp mình nhé.".into(),
         }

@@ -88,3 +88,33 @@ pub struct WebViewResponse {
     #[serde(default)]
     pub cookies: Vec<WebViewCookie>,
 }
+
+/// Request an interactive login page in a visible host WebView.
+///
+/// Unlike [`WebViewRequest`], the user can type into the page and the task
+/// completes when the user closes the login UI (or the optional success URL
+/// is reached).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub url: String,
+    /// Optional URL prefix that marks a successful login and closes the page.
+    #[serde(default)]
+    pub success_url_prefix: Option<String>,
+    /// Optional CSS selector that marks a successful login.
+    #[serde(default)]
+    pub success_selector: Option<String>,
+    /// Overall timeout in milliseconds.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Result of an interactive login attempt.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoginResponse {
+    pub success: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    /// Final URL of the login page.
+    #[serde(default)]
+    pub url: String,
+}

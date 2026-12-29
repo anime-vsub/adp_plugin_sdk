@@ -99,6 +99,18 @@ mod bindings {
             out_ptr: *mut u8,
             out_cap: usize,
         ) -> i32;
+        pub fn login(
+            req_ptr: *const u8,
+            req_len: usize,
+            out_ptr: *mut u8,
+            out_cap: usize,
+        ) -> i32;
+        pub fn logout(
+            domain_ptr: *const u8,
+            domain_len: usize,
+            out_ptr: *mut u8,
+            out_cap: usize,
+        ) -> i32;
         pub fn html_parse_uri(
             html_ptr: *const u8,
             html_len: usize,
@@ -454,6 +466,24 @@ mod bindings {
         UNAVAILABLE
     }
 
+    pub unsafe fn login(
+        _req_ptr: *const u8,
+        _req_len: usize,
+        _out_ptr: *mut u8,
+        _out_cap: usize,
+    ) -> i32 {
+        UNAVAILABLE
+    }
+
+    pub unsafe fn logout(
+        _domain_ptr: *const u8,
+        _domain_len: usize,
+        _out_ptr: *mut u8,
+        _out_cap: usize,
+    ) -> i32 {
+        UNAVAILABLE
+    }
+
     macro_rules! stub_rpc {
         ($($name:ident),* $(,)?) => {
             $(
@@ -711,6 +741,8 @@ html_rpc_call!(html_escape_call, html_escape);
 html_rpc_call!(html_unescape_call, html_unescape);
 html_rpc_call!(defaults_get_call, defaults_get);
 html_rpc_call!(parse_date_call, parse_date);
+html_rpc_call!(login_call, login);
+html_rpc_call!(logout_call, logout);
 
 pub(crate) fn html_parse_uri_call(
     html: &[u8],

@@ -82,6 +82,8 @@ pub fn init(options: InitOptions) -> CliResult<()> {
         format: options.format,
         entry: (options.format != PluginFormat::Wasm)
             .then(|| options.format.default_entry().to_string()),
+        settings: Vec::new(),
+        login_url: None,
     };
     manifest.validate()?;
 
@@ -1447,6 +1449,7 @@ pub fn test_plugin(path: Option<&Path>, cases: Option<&Path>) -> CliResult<()> {
             logs: Arc::new(plugin_runtime::NoopLogSink),
             defaults: Arc::new(plugin_runtime::MemoryDefaults::default()),
             webview: Arc::new(plugin_runtime::NoopWebView),
+            auth: Arc::new(plugin_runtime::NoopAuth),
         });
         let plugin = plugin_runtime::Plugin::open(
             &package_path,
@@ -2111,6 +2114,14 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
         format,
         entry: (format != PluginFormat::Wasm)
             .then(|| entry.unwrap_or_else(|| format.default_entry().to_string())),
+        settings: adp
+            .and_then(|table| table.get("settings"))
+            .cloned()
+            .map(toml::Value::try_into)
+            .transpose()
+            .map_err(|error| format!("invalid package metadata settings: {error}"))?
+            .unwrap_or_default(),
+        login_url: adp_text("login_url"),
     })
 }
 

@@ -17,9 +17,10 @@ pub use dto::*;
 pub use error::{PluginError, Result};
 pub use http::{HttpMethod, HttpRequest, HttpResponse, HttpTransport};
 pub use manifest::{
-    PluginFormat, PluginManifest, ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY,
-    PACKAGE_SCHEMA_VERSION, RHAI_AST_ENTRY, RHAI_BYTECODE_ENTRY, RHAI_TEXT_ENTRY, WASM_ENTRY,
+    PluginFormat, PluginManifest, PluginSetting, PluginSettingKind, PluginSettingOption,
+    ABI_VERSION, DEFAULT_ICON_ENTRY, MANIFEST_ENTRY, PACKAGE_SCHEMA_VERSION, RHAI_AST_ENTRY,
+    RHAI_BYTECODE_ENTRY, RHAI_TEXT_ENTRY, WASM_ENTRY,
 };
 pub use plugin::SourcePlugin;
 pub use protocol::{BinaryResponse, HostReply, PluginCall, WireError};
-pub use webview::{WebViewCookie, WebViewRequest, WebViewResponse};
+pub use webview::{LoginRequest, LoginResponse, WebViewCookie, WebViewRequest, WebViewResponse};
