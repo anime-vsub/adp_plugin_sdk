@@ -8,7 +8,16 @@ use crate::error::{PluginError, Result};
 /// - be cheap to construct and safe to share across threads;
 /// - report failures as [`crate::PluginError`] instead of panicking.
 pub trait SourcePlugin: Send + Sync {
-    fn meta(&self) -> SourceMeta;
+    /// Source metadata.
+    ///
+    /// Package metadata is declared once in `Cargo.toml` (`[package]` plus
+    /// `[package.metadata.adp]`) and baked into the package `manifest.json` by
+    /// the CLI. The host reads that manifest and never calls the guest `meta`
+    /// operation, so plugins do not need to implement this method. Host
+    /// adapters override it to expose the manifest-backed [`SourceMeta`].
+    fn meta(&self) -> SourceMeta {
+        SourceMeta::default()
+    }
 
     /// Home page sections (curated rows, latest, etc.).
     fn get_home(&self) -> Result<HomeFeed>;

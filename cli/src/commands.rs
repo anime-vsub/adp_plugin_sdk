@@ -377,11 +377,19 @@ https://raw.githubusercontent.com/<owner>/<repo>/gh-pages/index.json
 - Wasm plugins depend on the published GitHub SDK:
   `sdk = { git = "https://github.com/anime-vsub/adp_plugin_sdk", branch = "main" }`
   and the matching `api` dependency. Use `--sdk-path` only for local SDK work.
+- Use the `serde_json` and `derive` combination to encode/decode JSON via `struct` declarations.
+- If the plugin code becomes too long, split it into multiple files rather than keeping everything in a single file.
+- `get_filters`, `get_listings` is a dynamic function, meaning it can utilize the Request object to determine the returned list, rather than relying on a static declaration.
 - Rust plugins always build to wasm, so they omit `format` in
   `[package.metadata.adp]`. Rhai plugins use `format = "text" | "ast" | "bytecode"`;
   Rhai cannot be compiled to wasm.
-- Keep `[package.metadata.adp]` terse: `format`, `id`, `name`, `languages`,
-  `nsfw`, `homepage`/`version` where needed.
+- Package metadata lives only in `Cargo.toml`: required keys in
+  `[package.metadata.adp]` are `id`, `name`, `languages` and `nsfw`; optional
+  keys are `format`, `entry`, `version`, `homepage`, `description`, `license`,
+  `author`, `settings` and `login_url`. Unknown keys are rejected.
+- Do not implement `meta()` in `lib.rs`; the host reads metadata from the
+  generated `manifest.json`, so a guest `meta()` is ignored. Importing and
+  declaring `id`/`name`/version twice causes drift and has no effect.
 - Entry names are `main.wasm`, `main.rhai`, `main.ast` or `main.grain`.
 - Rhai modules are sibling `.rhai` files imported with `import "lib.rhai" as lib;`.
 
@@ -718,7 +726,7 @@ pub fn repo_build(
     Ok(())
 }
 
-fn starter_source(id: &str, name: &str) -> String {
+fn starter_source(_id: &str, name: &str) -> String {
     format!(
         r#"//! {name} — ani_dub wasm source plugin.
 
@@ -728,19 +736,7 @@ use sdk::prelude::*;
 struct Source;
 
 impl SourcePlugin for Source {{
-    fn meta(&self) -> SourceMeta {{
-        // The host reads these fields from the generated manifest.json.
-        SourceMeta {{
-            id: "{id}".into(),
-            name: "{name}".into(),
-            version: "0.1.0".into(),
-            homepage: "https://example.com".into(),
-            description: Some("{name} source for ani_dub".into()),
-            languages: vec!["vi".into()],
-            ..Default::default()
-        }}
-    }}
-
+    // Metadata comes from Cargo.toml (`[package]` and `[package.metadata.adp]`).
     fn get_home(&self) -> Result<HomeFeed> {{
         Ok(HomeFeed::default())
     }}
@@ -2040,6 +2036,22 @@ fn write_manifest(dir: &Path, manifest: &PluginManifest) -> CliResult<()> {
 }
 
 fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
+    const ALLOWED_ADP_KEYS: &[&str] = &[
+        "id",
+        "name",
+        "version",
+        "homepage",
+        "description",
+        "license",
+        "author",
+        "nsfw",
+        "languages",
+        "format",
+        "entry",
+        "settings",
+        "login_url",
+    ];
+
     let cargo_toml = dir.join("Cargo.toml");
     let text = fs::read_to_string(&cargo_toml)
         .map_err(|e| format!("cannot read {}: {e}", cargo_toml.display()))?;
@@ -2055,49 +2067,118 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
             .and_then(toml::Value::as_str)
             .map(str::to_string)
     };
-    let crate_name = text_field("name")
-        .ok_or_else(|| format!("{} has no package.name", cargo_toml.display()))?;
+    text_field("name").ok_or_else(|| format!("{} has no package.name", cargo_toml.display()))?;
     let adp = package
         .get("metadata")
         .and_then(|metadata| metadata.get("adp"))
-        .and_then(toml::Value::as_table);
-    let adp_text = |key: &str| {
-        adp.and_then(|table| table.get(key))
-            .and_then(toml::Value::as_str)
-            .map(str::to_string)
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{} is missing [package.metadata.adp]", cargo_toml.display()))?;
+    for key in adp.keys() {
+        if !ALLOWED_ADP_KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "{} has unknown key `{key}` in [package.metadata.adp] (allowed: {})",
+                cargo_toml.display(),
+                ALLOWED_ADP_KEYS.join(", ")
+            ));
+        }
+    }
+    let adp_string = |key: &str| -> CliResult<Option<String>> {
+        match adp.get(key) {
+            None => Ok(None),
+            Some(toml::Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(format!(
+                "{}: [package.metadata.adp].{key} must be a string",
+                cargo_toml.display()
+            )),
+        }
     };
-    let version = adp_text("version")
+    let required_string = |key: &str| -> CliResult<String> {
+        let value = adp_string(key)?.ok_or_else(|| {
+            format!(
+                "{}: [package.metadata.adp].{key} is required",
+                cargo_toml.display()
+            )
+        })?;
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{}: [package.metadata.adp].{key} must not be empty",
+                cargo_toml.display()
+            ));
+        }
+        Ok(value)
+    };
+    let id = required_string("id")?;
+    let name = required_string("name")?;
+    let languages = match adp.get("languages") {
+        None => {
+            return Err(format!(
+                "{}: [package.metadata.adp].languages is required",
+                cargo_toml.display()
+            ))
+        }
+        Some(toml::Value::Array(values)) => {
+            if values.is_empty() {
+                return Err(format!(
+                    "{}: [package.metadata.adp].languages must not be empty",
+                    cargo_toml.display()
+                ));
+            }
+            let mut languages = Vec::with_capacity(values.len());
+            for value in values {
+                match value {
+                    toml::Value::String(language) if !language.trim().is_empty() => {
+                        languages.push(language.clone());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}: [package.metadata.adp].languages must be an array of non-empty strings",
+                            cargo_toml.display()
+                        ))
+                    }
+                }
+            }
+            languages
+        }
+        Some(_) => {
+            return Err(format!(
+                "{}: [package.metadata.adp].languages must be an array of non-empty strings",
+                cargo_toml.display()
+            ))
+        }
+    };
+    let nsfw = match adp.get("nsfw") {
+        None => {
+            return Err(format!(
+                "{}: [package.metadata.adp].nsfw is required",
+                cargo_toml.display()
+            ))
+        }
+        Some(toml::Value::Boolean(value)) => *value,
+        Some(_) => {
+            return Err(format!(
+                "{}: [package.metadata.adp].nsfw must be a boolean",
+                cargo_toml.display()
+            ))
+        }
+    };
+    let adp_version = adp_string("version")?;
+    let version = adp_version
         .or_else(|| text_field("version"))
         .unwrap_or_else(|| "0.1.0".into());
-    let id = adp_text("id").unwrap_or_else(|| sanitize_id(&crate_name));
-    let name = adp_text("name").unwrap_or_else(|| crate_name.replace('_', " "));
-    let homepage = text_field("homepage")
-        .or_else(|| adp_text("homepage"))
-        .unwrap_or_default();
-    let description = text_field("description").or_else(|| adp_text("description"));
-    let license = text_field("license").or_else(|| adp_text("license"));
-    let author = text_field("authors").or_else(|| adp_text("author"));
-    let nsfw = adp
-        .and_then(|table| table.get("nsfw"))
-        .and_then(toml::Value::as_bool);
-    let languages = adp
-        .and_then(|table| table.get("languages"))
-        .and_then(toml::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|values| !values.is_empty())
-        .unwrap_or_else(|| vec!["vi".to_string()]);
-    let format = match adp_text("format") {
+    let adp_homepage = adp_string("homepage")?;
+    let homepage = text_field("homepage").or(adp_homepage).unwrap_or_default();
+    let adp_description = adp_string("description")?;
+    let description = text_field("description").or(adp_description);
+    let adp_license = adp_string("license")?;
+    let license = text_field("license").or(adp_license);
+    let adp_author = adp_string("author")?;
+    let author = text_field("authors").or(adp_author);
+    let format = match adp_string("format")? {
         Some(value) => PluginFormat::parse(&value)
             .ok_or_else(|| format!("unknown package format `{value}` in Cargo.toml"))?,
         None => PluginFormat::Wasm,
     };
-    let entry = adp_text("entry");
+    let entry = adp_string("entry")?;
     Ok(PluginManifest {
         schema_version: api::PACKAGE_SCHEMA_VERSION,
         id,
@@ -2106,7 +2187,7 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
         homepage,
         description,
         languages,
-        nsfw,
+        nsfw: Some(nsfw),
         abi_version: api::ABI_VERSION,
         author,
         license,
@@ -2115,13 +2196,13 @@ fn parse_cargo_manifest(dir: &Path) -> CliResult<PluginManifest> {
         entry: (format != PluginFormat::Wasm)
             .then(|| entry.unwrap_or_else(|| format.default_entry().to_string())),
         settings: adp
-            .and_then(|table| table.get("settings"))
+            .get("settings")
             .cloned()
             .map(toml::Value::try_into)
             .transpose()
             .map_err(|error| format!("invalid package metadata settings: {error}"))?
             .unwrap_or_default(),
-        login_url: adp_text("login_url"),
+        login_url: adp_string("login_url")?,
     })
 }
 
@@ -2440,6 +2521,7 @@ nsfw = false
         let source = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(source.contains("register_source!"));
         assert!(source.contains("testkit::assert_source_cases"));
+        assert!(!source.contains("fn meta("));
         let manifest: PluginManifest =
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         manifest.validate().unwrap();
@@ -2525,6 +2607,7 @@ homepage = "https://example.test"
 id = "demo"
 name = "Demo Source"
 languages = ["vi"]
+nsfw = false
 "#,
         )
         .unwrap();
@@ -2588,6 +2671,7 @@ homepage = "https://example.test"
 id = "rhai-demo"
 name = "Rhai Demo"
 languages = ["vi"]
+nsfw = false
 format = {format:?}
 "#
             ),
@@ -2703,6 +2787,7 @@ homepage = "https://example.test"
 id = "rhai-demo"
 name = "Rhai Demo"
 languages = ["vi"]
+nsfw = false
 format = "rhai-text"
 "#,
         )
@@ -2778,5 +2863,64 @@ format = "rhai-text"
         let index = fs::read_to_string(repo.join("public/index.json")).unwrap();
         assert!(index.contains("repo-demo.adp"));
         assert!(index.contains("https://repo.test/plugins/repo-demo.adp"));
+    }
+    #[test]
+    fn manifest_validation_requires_core_metadata_and_rejects_unknown_keys() {
+        let temp = TempDir::new("manifest-strict");
+        let dir = temp.path();
+        let write = |metadata: &str| {
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!(
+                    r#"[package]
+name = "demo"
+version = "0.2.0"
+edition = "2021"
+
+[package.metadata.adp]
+{metadata}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write(r#"id = "demo"
+name = "Demo"
+languages = ["vi"]"#);
+        let error = parse_cargo_manifest(dir).unwrap_err();
+        assert!(error.contains("nsfw is required"), "{error}");
+
+        write(r#"id = "demo"
+name = "Demo"
+languages = []
+nsfw = false"#);
+        let error = parse_cargo_manifest(dir).unwrap_err();
+        assert!(error.contains("languages must not be empty"), "{error}");
+
+        write(
+            r#"id = "demo"
+name = "Demo"
+languages = ["vi"]
+nsfw = false
+nswf = true"#,
+        );
+        let error = parse_cargo_manifest(dir).unwrap_err();
+        assert!(error.contains("unknown key `nswf`"), "{error}");
+
+        write(r#"id = "demo"
+name = "Demo"
+languages = ["vi"]
+nsfw = "no""#);
+        let error = parse_cargo_manifest(dir).unwrap_err();
+        assert!(error.contains("nsfw must be a boolean"), "{error}");
+
+        write(r#"id = "demo"
+name = "Demo"
+languages = ["vi"]
+nsfw = false"#);
+        let manifest = parse_cargo_manifest(dir).unwrap();
+        assert_eq!(manifest.id, "demo");
+        assert_eq!(manifest.nsfw, Some(false));
     }
 }
