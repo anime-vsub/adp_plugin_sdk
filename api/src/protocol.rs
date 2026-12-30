@@ -111,7 +111,6 @@ impl WireError {
 /// bytes, avoiding intermediate JSON `Value` trees inside the wasm fuel budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PluginCall {
-    Meta,
     GetHome,
     Search(SearchQuery),
     GetUpdateDetail(UpdateDetailRequest),
@@ -127,7 +126,6 @@ pub enum PluginCall {
 impl PluginCall {
     pub fn op_name(&self) -> &'static str {
         match self {
-            Self::Meta => "meta",
             Self::GetHome => "get_home",
             Self::Search(_) => "search",
             Self::GetUpdateDetail(_) => "get_update_detail",

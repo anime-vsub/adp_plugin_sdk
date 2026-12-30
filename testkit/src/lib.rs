@@ -47,7 +47,7 @@ fn default_status() -> u16 {
 pub struct FixtureCase {
     /// Human-readable case name.
     pub name: String,
-    /// Operation name: `meta`, `get_home`, `search`, `get_update_detail`,
+    /// Operation name: `get_home`, `search`, `get_update_detail`,
     /// `resolve_stream`, `get_recommendations`, `get_listings`, `get_listing`,
     /// or `get_filters`.
     pub call: String,
@@ -262,7 +262,6 @@ fn run_case<P: SourcePlugin + ?Sized>(provider: &P, case: &FixtureCase) -> Resul
 fn execute_case<P: SourcePlugin + ?Sized>(provider: &P, case: &FixtureCase) -> api::Result<Value> {
     let call = case.call.as_str();
     let value = match call {
-        "meta" => to_value(provider.meta())?,
         "get_home" => to_value(provider.get_home()?)?,
         "search" => {
             let query: SearchQuery = from_input(call, &case.input)?;

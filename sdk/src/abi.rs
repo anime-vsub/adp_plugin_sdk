@@ -128,7 +128,6 @@ pub unsafe fn decode_request(ptr: i32, len: i32) -> Result<PluginCall> {
 /// Dispatch one protocol operation against a plugin implementation.
 pub fn dispatch<P: SourcePlugin>(plugin: &P, call: PluginCall) -> RawCallResponse {
     match call {
-        PluginCall::Meta => RawCallResponse::from_result(Ok(plugin.meta())),
         PluginCall::GetHome => RawCallResponse::from_result(plugin.get_home()),
         PluginCall::Search(query) => RawCallResponse::from_result(plugin.search(query)),
         PluginCall::GetUpdateDetail(request) => RawCallResponse::from_result(

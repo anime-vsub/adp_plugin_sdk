@@ -387,9 +387,8 @@ https://raw.githubusercontent.com/<owner>/<repo>/gh-pages/index.json
   `[package.metadata.adp]` are `id`, `name`, `languages` and `nsfw`; optional
   keys are `format`, `entry`, `version`, `homepage`, `description`, `license`,
   `author`, `settings` and `login_url`. Unknown keys are rejected.
-- Do not implement `meta()` in `lib.rs`; the host reads metadata from the
-  generated `manifest.json`, so a guest `meta()` is ignored. Importing and
-  declaring `id`/`name`/version twice causes drift and has no effect.
+- The `SourcePlugin` trait has no `meta()` method; metadata lives only in
+  `Cargo.toml` and is baked into the generated `manifest.json`.
 - Entry names are `main.wasm`, `main.rhai`, `main.ast` or `main.grain`.
 - Rhai modules are sibling `.rhai` files imported with `import "lib.rhai" as lib;`.
 

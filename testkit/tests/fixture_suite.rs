@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use api::{
     HomeFeed, HttpMethod, HttpRequest, HttpTransport, MediaDetail, MediaRef, PluginError,
-    ResolvedStream, Result, SearchPage, SearchQuery, SourceMeta, SourcePlugin, StreamRequest,
+    ResolvedStream, Result, SearchPage, SearchQuery, SourcePlugin, StreamRequest,
 };
 use testkit::{FixtureSuite, FixtureTransport};
 
@@ -11,14 +11,6 @@ use testkit::{FixtureSuite, FixtureTransport};
 struct EchoPlugin;
 
 impl SourcePlugin for EchoPlugin {
-    fn meta(&self) -> SourceMeta {
-        SourceMeta {
-            id: "echo".into(),
-            name: "Echo".into(),
-            ..Default::default()
-        }
-    }
-
     fn get_home(&self) -> Result<HomeFeed> {
         Ok(HomeFeed {
             title: Some("Home".into()),
@@ -117,9 +109,6 @@ fn fixture_transport_matches_method_url_and_reads_body_files() {
 fn expect_error_checks_plugin_errors() {
     struct Failing;
     impl SourcePlugin for Failing {
-        fn meta(&self) -> SourceMeta {
-            SourceMeta::default()
-        }
         fn get_home(&self) -> Result<HomeFeed> {
             Err(PluginError::Network("offline".into()))
         }
